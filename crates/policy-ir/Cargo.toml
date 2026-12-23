@@ -1,0 +1,12 @@
+[package]
+name = "policy-ir"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Unified policy intermediate representation, multi-dialect parsers, and concrete reference evaluator"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
