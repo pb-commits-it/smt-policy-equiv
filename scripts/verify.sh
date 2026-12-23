@@ -3,19 +3,24 @@ set -euo pipefail
 
 export PATH="$HOME/.cargo/bin:$PWD/.toolchain/bin:$PATH"
 
-echo "[verify] rustfmt check (1.85.0 + default)"
+echo "[verify] rustfmt + clippy (MSRV 1.85.0)"
 if rustup toolchain list 2>/dev/null | grep -q '^1\.85\.0'; then
   cargo +1.85.0 fmt --all -- --check
-  echo "[verify] clippy check (MSRV 1.85.0)"
   cargo +1.85.0 clippy --workspace --all-targets --locked -- -D warnings
 fi
 
+echo "[verify] rustfmt + clippy (default toolchain)"
 cargo fmt --all -- --check
-echo "[verify] clippy check (default toolchain)"
 cargo clippy --workspace --all-targets --locked -- -D warnings
 
 echo "[verify] cargo test --workspace --locked"
 cargo test --workspace --locked
+
+if [ -x "$PWD/.venv/bin/maturin" ] && [ -x "$PWD/.venv/bin/pytest" ]; then
+  echo "[verify] maturin develop --release + pytest"
+  VIRTUAL_ENV="$PWD/.venv" "$PWD/.venv/bin/maturin" develop --release -m crates/policy-py/Cargo.toml --locked
+  "$PWD/.venv/bin/pytest" -q
+fi
 
 if command -v gitleaks >/dev/null 2>&1; then
   echo "[verify] gitleaks dir & git"

@@ -1,0 +1,23 @@
+[package]
+name = "policy-py"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "PyO3 Python bindings for smt-policy-equiv"
+
+[lib]
+name = "smt_policy_equiv"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = []
+extension-module = ["pyo3/extension-module"]
+
+[dependencies]
+policy-ir = { path = "../policy-ir" }
+policy-smt = { path = "../policy-smt" }
+pyo3.workspace = true
+serde.workspace = true
+serde_json.workspace = true

@@ -3,6 +3,8 @@ resolver = "2"
 members = [
     "crates/policy-ir",
     "crates/policy-smt",
+    "crates/policy-cli",
+    "crates/policy-py",
 ]
 
 [workspace.package]
@@ -16,4 +18,6 @@ repository = "https://github.com/pb-commits-it/smt-policy-equiv"
 serde = { version = "1.0.219", features = ["derive"] }
 serde_json = "1.0.140"
 thiserror = "2.0.12"
+clap = { version = "4.5.32", features = ["derive"] }
 proptest = "=1.6.0"
+pyo3 = { version = "0.29", features = ["abi3-py312"] }

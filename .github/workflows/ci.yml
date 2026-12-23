@@ -19,9 +19,19 @@ jobs:
           toolchain: stable
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked --release
+      - name: Build Python SDK wheel and run pytest
+        run: |
+          python -m venv .venv
+          . .venv/bin/activate
+          pip install --no-cache-dir maturin pytest
+          maturin develop --release -m crates/policy-py/Cargo.toml --locked
+          pytest -q
 
   msrv:
     runs-on: ubuntu-24.04
@@ -34,6 +44,9 @@ jobs:
           toolchain: "1.85.0"
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
@@ -44,6 +57,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
       - name: Install pinned gitleaks and scan repo
         run: |
           set -euo pipefail
@@ -63,3 +79,9 @@ jobs:
           BIN=$(tar -tzf /tmp/cargo-audit.tgz | grep -E '(^|/)cargo-audit$' | head -n1)
           tar -xzf /tmp/cargo-audit.tgz -C /tmp "$BIN"
           "/tmp/$BIN" audit
+      - name: Audit Python build/runtime dependencies with pip-audit
+        run: |
+          python -m venv .audit-venv
+          . .audit-venv/bin/activate
+          pip install --no-cache-dir pip-audit
+          pip-audit --strict

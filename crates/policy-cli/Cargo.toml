@@ -1,0 +1,18 @@
+[package]
+name = "policy-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "CLI frontend (`policy-prove`) for SMT policy equivalence, subsumption, and auditing"
+
+[[bin]]
+name = "policy-prove"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+policy-ir = { path = "../policy-ir" }
+policy-smt = { path = "../policy-smt" }
+serde_json.workspace = true
