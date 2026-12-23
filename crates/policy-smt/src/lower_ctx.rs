@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, HashMap};
 
 use policy_ir::{Atom, BoolExpr, CidrTarget, ContextKind, NumericCmp, StringField, StringPattern};
 
-use crate::cidr_bv::{emit_cidr_constraint, emit_port_range_constraint, emit_proto_constraint};
-use crate::glob_re::emit_pattern_constraint;
+use crate::cidr_bv::{emit_cidr_conjuncts, emit_port_range_constraint, emit_proto_constraint};
+use crate::glob_re::{emit_pattern_constraint, emit_pattern_re};
 use crate::trie_re::{extract_prefix_pattern, PrefixTrie};
 
 #[derive(Clone, Debug)]
@@ -20,6 +20,7 @@ pub struct StringAtomEntry {
     pub field: StringField,
     pub smt_field_var: String,
     pub smt_expr: String,
+    pub smt_re: String,
 }
 
 #[derive(Clone, Debug)]
@@ -152,7 +153,12 @@ impl LowerContext {
         &self.ctx_vars[idx]
     }
 
-    pub fn intern_string_atom(&mut self, field: &StringField, smt_expr: String) -> SymBool {
+    pub fn intern_string_atom(
+        &mut self,
+        field: &StringField,
+        smt_expr: String,
+        smt_re: String,
+    ) -> SymBool {
         if smt_expr == "true" {
             return match field {
                 StringField::Context(k) => SymBool::Var(self.ctx_meta(k).present_var.clone()),
@@ -171,6 +177,7 @@ impl LowerContext {
                 field: field.clone(),
                 smt_field_var,
                 smt_expr,
+                smt_re,
             });
             name
         };
@@ -259,7 +266,7 @@ impl LowerContext {
                 } else {
                     format!("(str.in_re {fvar} {re})")
                 };
-                others.push(self.intern_string_atom(&field, smt));
+                others.push(self.intern_string_atom(&field, smt, re));
             } else if let Some((prefix, star)) = pats.into_iter().next() {
                 let pat = if star {
                     StringPattern::Prefix {
@@ -286,14 +293,18 @@ impl LowerContext {
             Atom::StringMatch { field, pattern } => {
                 let fvar = self.string_field_var(field);
                 let smt = emit_pattern_constraint(&fvar, pattern);
-                self.intern_string_atom(field, smt)
+                let re = emit_pattern_re(pattern);
+                self.intern_string_atom(field, smt, re)
             }
             Atom::IpPresent { target } => SymBool::Var(self.ip_present_var(target)),
             Atom::IpInCidr { target, cidr } => {
                 let present = SymBool::Var(self.ip_present_var(target));
                 let ip_var = self.ip_val_var(target);
-                let bv = self.intern_bv_atom(emit_cidr_constraint(&ip_var, *cidr));
-                SymBool::and(vec![present, bv])
+                let mut conjuncts = vec![present];
+                for expr in emit_cidr_conjuncts(&ip_var, *cidr) {
+                    conjuncts.push(self.intern_bv_atom(expr));
+                }
+                SymBool::and(conjuncts)
             }
             Atom::PortRange { min, max } => {
                 self.intern_bv_atom(emit_port_range_constraint("dst_port", *min, *max))

@@ -108,8 +108,14 @@ pub fn emit_preamble_parts(
     domain_re: &str,
     include_strings: bool,
 ) -> String {
+    let has_int_ctx = ctx_vars.iter().any(|m| m.kind == ContextKind::Int);
+    let logic = if !include_strings && !has_int_ctx {
+        "QF_BV"
+    } else {
+        "ALL"
+    };
     let mut out = String::new();
-    out.push_str("(set-logic ALL)\n");
+    let _ = writeln!(out, "(set-logic {logic})");
     out.push_str("(set-option :produce-models true)\n");
     if include_strings {
         out.push_str("(declare-const principal String)\n");
@@ -317,7 +323,7 @@ fn lower_disjunction_coalesced(ctx: &mut LowerContext, stmts: &[&Statement]) -> 
             } else {
                 format!("(str.in_re {fvar} {re})")
             };
-            let trie_sym = ctx.intern_string_atom(&group.field, smt);
+            let trie_sym = ctx.intern_string_atom(&group.field, smt, re);
             let mut conjuncts = group.guards;
             conjuncts.push(trie_sym);
             ungrouped.push(SymBool::and(conjuncts));

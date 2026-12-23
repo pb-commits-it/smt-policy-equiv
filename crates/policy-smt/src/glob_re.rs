@@ -93,6 +93,53 @@ pub fn emit_glob_re(pattern: &str, case_sensitive: bool) -> String {
     join_re_concat(parts)
 }
 
+/// Emit an SMT-LIB 2.6 `RegLan` expression matching `pattern` (without `str.in_re` wrapper).
+pub fn emit_pattern_re(pattern: &StringPattern) -> String {
+    match pattern {
+        StringPattern::Exact {
+            value,
+            case_sensitive,
+        } => emit_literal_re(value, *case_sensitive),
+        StringPattern::Glob {
+            pattern,
+            case_sensitive,
+        } => {
+            if !pattern.is_empty() && pattern.chars().all(|c| c == '*') {
+                "(re.* re.allchar)".to_string()
+            } else {
+                emit_glob_re(pattern, *case_sensitive)
+            }
+        }
+        StringPattern::Prefix { value, .. } if value.is_empty() => "(re.* re.allchar)".to_string(),
+        StringPattern::Prefix {
+            value,
+            case_sensitive,
+        } => join_re_concat(vec![
+            emit_literal_re(value, *case_sensitive),
+            "(re.* re.allchar)".to_string(),
+        ]),
+        StringPattern::Suffix { value, .. } if value.is_empty() => "(re.* re.allchar)".to_string(),
+        StringPattern::Suffix {
+            value,
+            case_sensitive,
+        } => join_re_concat(vec![
+            "(re.* re.allchar)".to_string(),
+            emit_literal_re(value, *case_sensitive),
+        ]),
+        StringPattern::Contains { value, .. } if value.is_empty() => {
+            "(re.* re.allchar)".to_string()
+        }
+        StringPattern::Contains {
+            value,
+            case_sensitive,
+        } => join_re_concat(vec![
+            "(re.* re.allchar)".to_string(),
+            emit_literal_re(value, *case_sensitive),
+            "(re.* re.allchar)".to_string(),
+        ]),
+    }
+}
+
 /// Emit an SMT-LIB 2.6 Boolean constraint matching `var` against `pattern`.
 pub fn emit_pattern_constraint(var: &str, pattern: &StringPattern) -> String {
     match pattern {
