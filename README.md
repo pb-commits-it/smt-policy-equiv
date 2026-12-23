@@ -112,11 +112,18 @@ Recorded on `x86_64` Linux (Ubuntu 24.04, Z3 `5.4.1`, Rust `1.85.0` / release, P
 
 - **Differential fuzzing (`crates/policy-smt/tests/differential_fuzz.rs`):** `10,000` `proptest`-generated random policy pairs (`2,000` IAM basic, `2,000` IAM conditions, `2,000` Envoy RBAC, `2,000` CIDR ACL, `2,000` diff + subsumes) checked across `256` concrete boundary probes per `Equivalent` verdict and `eval_concrete` round-trip per `NonEquivalent` witness — **`0` false counterexamples, `0` unsound equivalences** (`31.8 s` total).
 
-### Reproduce All Verification Checks
+## Verification
 
 ```bash
-./scripts/verify.sh
-python scripts/bench.py
+./scripts/verify.sh && ./scripts/security.sh
+```
+
+- `./scripts/verify.sh` runs `cargo fmt --check`, `cargo clippy -D warnings` (MSRV `1.85.0` and default toolchain), `cargo test --workspace --locked --release` (including the 10,000-pair differential fuzzer and soundness regressions), and builds + tests the PyO3 Python SDK via `maturin` and `pytest`.
+- `./scripts/security.sh` installs SHA-256-pinned scanners and runs `gitleaks dir`, `gitleaks git`, `cargo-audit`, and `pip-audit -r requirements-dev.txt --strict`.
+
+```bash
+# Reproduce the 500-rule CPU latency benchmark
+python3 scripts/bench.py
 ```
 
 ## License

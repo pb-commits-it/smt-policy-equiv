@@ -1,0 +1,12 @@
+title = "smt-policy-equiv gitleaks configuration"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Exclude root-level gitignored toolchains, virtualenvs, and build outputs"
+paths = [
+  '''^\.toolchain/''',
+  '''^\.venv/''',
+  '''^target/''',
+]
