@@ -2,6 +2,7 @@ use policy_smt::{AuditFinding, Counterexample, DiffVerdict};
 use serde_json::{json, Value};
 
 pub fn diff_to_sarif(verdict: &DiffVerdict, new_path: &str) -> Value {
+    let uri = encode_uri_path(new_path);
     let mut results = Vec::new();
     if let DiffVerdict::NonEquivalent {
         escalation,
@@ -13,7 +14,7 @@ pub fn diff_to_sarif(verdict: &DiffVerdict, new_path: &str) -> Value {
                 "POL001",
                 "error",
                 "Privilege escalation: new policy permits a request denied by the old policy",
-                new_path,
+                &uri,
                 cx,
             ));
         }
@@ -22,7 +23,7 @@ pub fn diff_to_sarif(verdict: &DiffVerdict, new_path: &str) -> Value {
                 "POL002",
                 "warning",
                 "Access regression: new policy blocks a request permitted by the old policy",
-                new_path,
+                &uri,
                 cx,
             ));
         }
@@ -31,6 +32,7 @@ pub fn diff_to_sarif(verdict: &DiffVerdict, new_path: &str) -> Value {
 }
 
 pub fn audit_to_sarif(findings: &[AuditFinding], policy_path: &str) -> Value {
+    let uri = encode_uri_path(policy_path);
     let results: Vec<Value> = findings
         .iter()
         .map(|f| {
@@ -40,7 +42,7 @@ pub fn audit_to_sarif(findings: &[AuditFinding], policy_path: &str) -> Value {
                 "message": { "text": f.message },
                 "locations": [{
                     "physicalLocation": {
-                        "artifactLocation": { "uri": policy_path }
+                        "artifactLocation": { "uri": uri }
                     }
                 }],
                 "properties": {
@@ -52,6 +54,23 @@ pub fn audit_to_sarif(findings: &[AuditFinding], policy_path: &str) -> Value {
         })
         .collect();
     sarif_envelope(results)
+}
+
+fn encode_uri_path(raw: &str) -> String {
+    let normalized = raw.replace('\\', "/");
+    let mut out = String::with_capacity(normalized.len());
+    for b in normalized.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => {
+                out.push(b as char);
+            }
+            other => {
+                use std::fmt::Write as _;
+                let _ = write!(out, "%{other:02X}");
+            }
+        }
+    }
+    out
 }
 
 fn cx_result(rule_id: &str, level: &str, summary: &str, uri: &str, cx: &Counterexample) -> Value {

@@ -39,6 +39,9 @@ pub enum ParseError {
     #[error("invalid glob pattern: {0}")]
     InvalidGlob(String),
 
+    #[error("unsupported Unicode scalar U+{0:04X} (SMT-LIB 2.6 strings support U+0000..=U+2FFFF)")]
+    UnsupportedUnicodeScalar(u32),
+
     #[error("conflicting context key types for `{key}`: {first} vs {second}")]
     ContextTypeMismatch {
         key: String,
@@ -54,7 +57,20 @@ pub fn check_input_size(input: &str) -> Result<(), ParseError> {
     Ok(())
 }
 
+pub const MAX_SMT_UNICODE_SCALAR: u32 = 0x2FFFF;
+
+pub fn check_smt_unicode(s: &str) -> Result<(), ParseError> {
+    for c in s.chars() {
+        let cp = c as u32;
+        if cp > MAX_SMT_UNICODE_SCALAR {
+            return Err(ParseError::UnsupportedUnicodeScalar(cp));
+        }
+    }
+    Ok(())
+}
+
 pub fn check_glob_bounds(pattern: &str) -> Result<(), ParseError> {
+    check_smt_unicode(pattern)?;
     if pattern.len() > MAX_GLOB_LEN {
         return Err(ParseError::InvalidGlob(format!(
             "pattern length {} exceeds limit {MAX_GLOB_LEN}",

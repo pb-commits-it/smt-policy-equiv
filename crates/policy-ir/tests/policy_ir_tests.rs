@@ -78,17 +78,13 @@ fn iam_not_action_and_not_resource() {
 
 #[test]
 fn iam_three_valued_context_if_exists_and_null() {
-    let json = r#"{
+    // Per AWS IAM semantics, negated operators (StringNotLike) evaluate TRUE when the key is absent.
+    let deny_not_like = r#"{
         "Version": "2012-10-17",
         "Statement": [
+            { "Sid": "AllowAll", "Effect": "Allow", "Action": "s3:*", "Resource": "*" },
             {
-                "Sid": "AllowAll",
-                "Effect": "Allow",
-                "Action": "s3:*",
-                "Resource": "*"
-            },
-            {
-                "Sid": "DenyNonProdNoIfExists",
+                "Sid": "DenyNonProd",
                 "Effect": "Deny",
                 "Action": "s3:*",
                 "Resource": "*",
@@ -98,22 +94,34 @@ fn iam_three_valued_context_if_exists_and_null() {
             }
         ]
     }"#;
-    let ir = parse_iam_policy(json).expect("valid");
-    // Missing tag: StringNotLike without IfExists evaluates false -> Deny skipped -> Allowed!
-    assert!(eval_concrete(&ir, &base_req()).allowed);
+    let ir = parse_iam_policy(deny_not_like).expect("valid");
+    // Absent tag: StringNotLike evaluates true -> Deny fires!
+    assert!(!eval_concrete(&ir, &base_req()).allowed);
 
-    // Present non-matching tag -> Deny fires!
-    let mut r_dev = base_req();
-    r_dev.context.insert(
+    // Present matching tag -> StringNotLike false -> Allowed!
+    let mut r_prod = base_req();
+    r_prod.context.insert(
         "aws:requesttag/env".to_string(),
-        ContextValue::String("dev-1".to_string()),
+        ContextValue::String("prod-1".to_string()),
     );
-    assert!(!eval_concrete(&ir, &r_dev).allowed);
+    assert!(eval_concrete(&ir, &r_prod).allowed);
 
-    // With StringNotLikeIfExists, missing tag DOES trigger Deny.
-    let json_safe = json.replace("StringNotLike", "StringNotLikeIfExists");
-    let ir_safe = parse_iam_policy(&json_safe).expect("valid");
-    assert!(!eval_concrete(&ir_safe, &base_req()).allowed);
+    // Positive operator StringLike without IfExists evaluates FALSE on absent key,
+    // while StringLikeIfExists evaluates TRUE on absent key.
+    let allow_like = r#"{
+        "Version": "2012-10-17",
+        "Statement": [{
+            "Effect": "Allow",
+            "Action": "s3:*",
+            "Resource": "*",
+            "Condition": { "StringLike": { "aws:RequestTag/env": "prod-*" } }
+        }]
+    }"#;
+    let ir_like = parse_iam_policy(allow_like).expect("valid");
+    assert!(!eval_concrete(&ir_like, &base_req()).allowed);
+    let ir_like_ie =
+        parse_iam_policy(&allow_like.replace("StringLike", "StringLikeIfExists")).expect("valid");
+    assert!(eval_concrete(&ir_like_ie, &base_req()).allowed);
 
     // Null condition checks absence explicitly.
     let null_json = r#"{

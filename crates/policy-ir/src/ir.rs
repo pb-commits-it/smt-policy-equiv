@@ -4,7 +4,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use serde::{Deserialize, Serialize};
 
-use crate::error::ParseError;
+use crate::error::{check_smt_unicode, ParseError};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -359,6 +359,59 @@ where
         typed.entry(key).or_insert(ContextKind::String);
     }
     Ok(typed)
+}
+
+/// Validate that every string pattern in a `PolicyIr` uses only SMT-LIB 2.6 scalars (`<= U+2FFFF`).
+pub fn validate_policy_unicode(policy: &PolicyIr) -> Result<(), ParseError> {
+    for stmt in &policy.statements {
+        validate_expr_unicode(&stmt.expr)?;
+    }
+    Ok(())
+}
+
+fn validate_expr_unicode(expr: &BoolExpr) -> Result<(), ParseError> {
+    match expr {
+        BoolExpr::True | BoolExpr::False => Ok(()),
+        BoolExpr::Not(inner) => validate_expr_unicode(inner),
+        BoolExpr::And(xs) | BoolExpr::Or(xs) => {
+            for x in xs {
+                validate_expr_unicode(x)?;
+            }
+            Ok(())
+        }
+        BoolExpr::Atom(Atom::StringMatch { pattern, .. }) => {
+            let s = match pattern {
+                StringPattern::Exact { value, .. }
+                | StringPattern::Prefix { value, .. }
+                | StringPattern::Suffix { value, .. }
+                | StringPattern::Contains { value, .. } => value.as_str(),
+                StringPattern::Glob { pattern, .. } => pattern.as_str(),
+            };
+            check_smt_unicode(s)
+        }
+        BoolExpr::Atom(_) => Ok(()),
+    }
+}
+
+/// Verify that a `ConcreteRequest`'s context values conform to the typed schema inferred from `policies`.
+pub fn validate_request_types<'a, I>(policies: I, req: &ConcreteRequest) -> Result<(), ParseError>
+where
+    I: IntoIterator<Item = &'a PolicyIr>,
+{
+    let kinds = infer_context_kinds(policies)?;
+    for (key, val) in &req.context {
+        if let Some(&expected) = kinds.get(key) {
+            let actual = val.kind();
+            if actual != expected {
+                return Err(ParseError::ContextTypeMismatch {
+                    key: key.clone(),
+                    first: expected.to_string(),
+                    second: actual.to_string(),
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 fn record_kind(

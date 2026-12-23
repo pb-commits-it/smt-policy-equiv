@@ -12,8 +12,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use policy_ir::error::MAX_INPUT_BYTES;
 use policy_ir::{parse_policy, Dialect};
 use policy_smt::{
-    audit_policy, check_subsumes, diff_policies, emit_diff_smtlib2, DiffVerdict, SmtError,
-    SubsumesVerdict,
+    emit_diff_smtlib2, solver::DEFAULT_TIMEOUT_MS, DiffVerdict, SmtError, SubsumesVerdict, Z3Solver,
 };
 
 #[derive(Parser)]
@@ -67,6 +66,8 @@ enum Commands {
         new_file: PathBuf,
         #[arg(long, value_enum, default_value_t = DiffFormat::Text)]
         format: DiffFormat,
+        #[arg(long, default_value_t = DEFAULT_TIMEOUT_MS)]
+        timeout_ms: u64,
     },
     /// Check if `candidate` is subsumed by `boundary` (`Auth(candidate, r) => Auth(boundary, r)`)
     Subsumes {
@@ -76,6 +77,8 @@ enum Commands {
         boundary_file: PathBuf,
         #[arg(long, value_enum, default_value_t = SubsumesFormat::Text)]
         format: SubsumesFormat,
+        #[arg(long, default_value_t = DEFAULT_TIMEOUT_MS)]
+        timeout_ms: u64,
     },
     /// Report unreachable, shadowed, or redundant statements in a single policy
     Audit {
@@ -84,6 +87,8 @@ enum Commands {
         policy_file: PathBuf,
         #[arg(long, value_enum, default_value_t = DiffFormat::Text)]
         format: DiffFormat,
+        #[arg(long, default_value_t = DEFAULT_TIMEOUT_MS)]
+        timeout_ms: u64,
     },
     /// Emit a standalone SMT-LIB 2.6 script for `Auth(old, r) XOR Auth(new, r)`
     EmitSmt2 {
@@ -111,7 +116,7 @@ fn read_bounded(path: &Path) -> Result<String, String> {
 }
 
 fn map_smt_err(err: SmtError) -> ExitCode {
-    eprintln!("error: {err}");
+    eprintln!("error: {}", format::sanitize_terminal(&err.to_string()));
     match err {
         SmtError::InternalSoundnessError(_) => ExitCode::from(3),
         _ => ExitCode::from(2),
@@ -125,23 +130,28 @@ fn run(cli: Cli) -> ExitCode {
             old_file,
             new_file,
             format,
+            timeout_ms,
         } => {
             let d: Dialect = dialect.into();
             let (old_src, new_src) = match (read_bounded(&old_file), read_bounded(&new_file)) {
                 (Ok(a), Ok(b)) => (a, b),
                 (Err(e), _) | (_, Err(e)) => {
-                    eprintln!("error: {e}");
+                    eprintln!("error: {}", format::sanitize_terminal(&e));
                     return ExitCode::from(2);
                 }
             };
             let (old_ir, new_ir) = match (parse_policy(d, &old_src), parse_policy(d, &new_src)) {
                 (Ok(a), Ok(b)) => (a, b),
                 (Err(e), _) | (_, Err(e)) => {
-                    eprintln!("parse error: {e}");
+                    eprintln!("parse error: {}", format::sanitize_terminal(&e.to_string()));
                     return ExitCode::from(2);
                 }
             };
-            let verdict = match diff_policies(&old_ir, &new_ir) {
+            let mut solver = match Z3Solver::with_timeout(timeout_ms) {
+                Ok(s) => s,
+                Err(e) => return map_smt_err(e),
+            };
+            let verdict = match solver.diff_policies(&old_ir, &new_ir) {
                 Ok(v) => v,
                 Err(e) => return map_smt_err(e),
             };
@@ -171,24 +181,29 @@ fn run(cli: Cli) -> ExitCode {
             candidate_file,
             boundary_file,
             format,
+            timeout_ms,
         } => {
             let d: Dialect = dialect.into();
             let (c_src, b_src) = match (read_bounded(&candidate_file), read_bounded(&boundary_file))
             {
                 (Ok(a), Ok(b)) => (a, b),
                 (Err(e), _) | (_, Err(e)) => {
-                    eprintln!("error: {e}");
+                    eprintln!("error: {}", format::sanitize_terminal(&e));
                     return ExitCode::from(2);
                 }
             };
             let (c_ir, b_ir) = match (parse_policy(d, &c_src), parse_policy(d, &b_src)) {
                 (Ok(a), Ok(b)) => (a, b),
                 (Err(e), _) | (_, Err(e)) => {
-                    eprintln!("parse error: {e}");
+                    eprintln!("parse error: {}", format::sanitize_terminal(&e.to_string()));
                     return ExitCode::from(2);
                 }
             };
-            let verdict = match check_subsumes(&c_ir, &b_ir) {
+            let mut solver = match Z3Solver::with_timeout(timeout_ms) {
+                Ok(s) => s,
+                Err(e) => return map_smt_err(e),
+            };
+            let verdict = match solver.check_subsumes(&c_ir, &b_ir) {
                 Ok(v) => v,
                 Err(e) => return map_smt_err(e),
             };
@@ -210,23 +225,28 @@ fn run(cli: Cli) -> ExitCode {
             dialect,
             policy_file,
             format,
+            timeout_ms,
         } => {
             let d: Dialect = dialect.into();
             let src = match read_bounded(&policy_file) {
                 Ok(s) => s,
                 Err(e) => {
-                    eprintln!("error: {e}");
+                    eprintln!("error: {}", format::sanitize_terminal(&e));
                     return ExitCode::from(2);
                 }
             };
             let ir = match parse_policy(d, &src) {
                 Ok(p) => p,
                 Err(e) => {
-                    eprintln!("parse error: {e}");
+                    eprintln!("parse error: {}", format::sanitize_terminal(&e.to_string()));
                     return ExitCode::from(2);
                 }
             };
-            let findings = match audit_policy(&ir) {
+            let mut solver = match Z3Solver::with_timeout(timeout_ms) {
+                Ok(s) => s,
+                Err(e) => return map_smt_err(e),
+            };
+            let findings = match solver.audit_policy(&ir) {
                 Ok(f) => f,
                 Err(e) => return map_smt_err(e),
             };

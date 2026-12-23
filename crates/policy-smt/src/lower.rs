@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use policy_ir::{
-    infer_context_kinds, Atom, BoolExpr, ContextKind, Effect, PolicyIr, PolicySemantics, Statement,
-    StringField,
+    infer_context_kinds, validate_policy_unicode, Atom, BoolExpr, ContextKind, Effect, PolicyIr,
+    PolicySemantics, Statement, StringField,
 };
 
 use crate::error::SmtError;
@@ -23,6 +23,8 @@ pub struct CompiledPair {
 
 impl CompiledPair {
     pub fn compile(old: &PolicyIr, new: &PolicyIr) -> Result<Self, SmtError> {
+        validate_policy_unicode(old)?;
+        validate_policy_unicode(new)?;
         let ctx_kinds = infer_context_kinds([old, new])?;
         let domain_re = build_string_domain_re([old, new]);
         let mut ctx = LowerContext::new(ctx_kinds, domain_re);
@@ -39,6 +41,7 @@ impl CompiledPair {
     }
 
     pub fn compile_single(policy: &PolicyIr) -> Result<CompiledSingle, SmtError> {
+        validate_policy_unicode(policy)?;
         let ctx_kinds = infer_context_kinds([policy])?;
         let domain_re = build_string_domain_re([policy]);
         let mut ctx = LowerContext::new(ctx_kinds, domain_re);
@@ -115,8 +118,8 @@ pub fn emit_preamble_parts(
         "ALL"
     };
     let mut out = String::new();
-    let _ = writeln!(out, "(set-logic {logic})");
     out.push_str("(set-option :produce-models true)\n");
+    let _ = writeln!(out, "(set-logic {logic})");
     if include_strings {
         out.push_str("(declare-const principal String)\n");
         out.push_str("(declare-const action String)\n");
@@ -139,6 +142,11 @@ pub fn emit_preamble_parts(
             }
             ContextKind::Int => {
                 let _ = writeln!(out, "(declare-const {} Int)", meta.val_var);
+                let _ = writeln!(
+                    out,
+                    "(assert (and (<= (- 9223372036854775808) {}) (<= {} 9223372036854775807)))",
+                    meta.val_var, meta.val_var
+                );
             }
             ContextKind::Bool => {
                 let _ = writeln!(out, "(declare-const {} Bool)", meta.val_var);

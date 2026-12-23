@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashMap};
+use std::time::Instant;
 
 use policy_ir::ContextKind;
 
@@ -6,7 +7,7 @@ use crate::error::SmtError;
 use crate::lower_ctx::{BvAtomEntry, ContextVarMeta, StringAtomEntry, SymBool};
 use crate::reglan_oracle::{RegLanOracle, RegLanResult};
 use crate::sexpr::{decode_bool, SExpr};
-use crate::z3_proc::{SatStatus, Z3Process};
+use crate::z3_proc::{remaining_ms, SatStatus, Z3Process};
 
 const MAX_CEGAR_ITERS: usize = 512;
 
@@ -36,6 +37,7 @@ pub fn solve_cegar_scope0(
     assert_smt: &str,
     query: &SymBool,
     cache: &mut HashMap<Vec<(String, bool)>, RegLanResult>,
+    deadline: Instant,
 ) -> Result<CegarModel, SmtError> {
     let atom_by_name: HashMap<&str, &StringAtomEntry> = schema
         .string_atoms
@@ -46,13 +48,22 @@ pub fn solve_cegar_scope0(
     main_z3.send(&format!("(assert {assert_smt})"))?;
 
     for _ in 0..MAX_CEGAR_ITERS {
-        match main_z3.check_sat()? {
+        let _ = remaining_ms(deadline, main_z3.timeout_ms())?;
+        match main_z3.check_sat(deadline)? {
             SatStatus::Unsat => return Ok(CegarModel::Unsat),
             SatStatus::Unknown => return Ok(CegarModel::Unknown),
             SatStatus::Sat => {}
         }
-        let bindings = main_z3.get_values(schema.fetch_vars)?;
-        match refine_cegar_model(&bindings, oracle, schema, query, &atom_by_name, cache)? {
+        let bindings = main_z3.get_values(schema.fetch_vars, deadline)?;
+        match refine_cegar_model(
+            &bindings,
+            oracle,
+            schema,
+            query,
+            &atom_by_name,
+            cache,
+            deadline,
+        )? {
             RefineStep::Witness(string_overrides) => {
                 return Ok(CegarModel::Sat {
                     bindings,
@@ -83,6 +94,7 @@ fn refine_cegar_model(
     query: &SymBool,
     atom_by_name: &HashMap<&str, &StringAtomEntry>,
     cache: &mut HashMap<Vec<(String, bool)>, RegLanResult>,
+    deadline: Instant,
 ) -> Result<RefineStep, SmtError> {
     let bool_env = extract_bool_env(bindings, schema)?;
     let (eval_ok, support) = collect_minimal_support(query, &bool_env);
@@ -108,7 +120,7 @@ fn refine_cegar_model(
         let res = if let Some(cached) = cache.get(&cache_key) {
             cached.clone()
         } else {
-            let computed = oracle.check_conjunction(schema.domain_re, &reqs)?;
+            let computed = oracle.check_conjunction(schema.domain_re, &reqs, deadline)?;
             cache.insert(cache_key, computed.clone());
             computed
         };
@@ -139,6 +151,7 @@ pub fn solve_cegar_pushed(
     assert_smt: &str,
     query: &SymBool,
     cache: &mut HashMap<Vec<(String, bool)>, RegLanResult>,
+    deadline: Instant,
 ) -> Result<CegarModel, SmtError> {
     let atom_by_name: HashMap<&str, &StringAtomEntry> = schema
         .string_atoms
@@ -147,71 +160,45 @@ pub fn solve_cegar_pushed(
         .collect();
 
     for _ in 0..MAX_CEGAR_ITERS {
+        let _ = remaining_ms(deadline, main_z3.timeout_ms())?;
         main_z3.send(&format!("(push 1)\n(assert {assert_smt})"))?;
-        let status = main_z3.check_sat()?;
+        let status = main_z3.check_sat(deadline)?;
         match status {
             SatStatus::Unsat => {
                 main_z3.send("(pop 1)")?;
                 return Ok(CegarModel::Unsat);
             }
             SatStatus::Unknown => {
-                let _ = main_z3.send("(pop 1)");
+                main_z3.send("(pop 1)")?;
                 return Ok(CegarModel::Unknown);
             }
             SatStatus::Sat => {}
         }
 
-        let bindings = main_z3.get_values(schema.fetch_vars)?;
+        let bindings = main_z3.get_values(schema.fetch_vars, deadline)?;
         main_z3.send("(pop 1)")?;
 
-        let bool_env = extract_bool_env(&bindings, schema)?;
-        let (eval_ok, support) = collect_minimal_support(query, &bool_env);
-        if !eval_ok {
-            return Ok(CegarModel::Unknown);
-        }
-
-        let mut by_field: BTreeMap<&str, Vec<(&StringAtomEntry, bool)>> = BTreeMap::new();
-        for (name, val) in &support {
-            if let Some(&entry) = atom_by_name.get(name.as_str()) {
-                by_field
-                    .entry(entry.smt_field_var.as_str())
-                    .or_default()
-                    .push((entry, *val));
+        match refine_cegar_model(
+            &bindings,
+            oracle,
+            schema,
+            query,
+            &atom_by_name,
+            cache,
+            deadline,
+        )? {
+            RefineStep::Witness(string_overrides) => {
+                return Ok(CegarModel::Sat {
+                    bindings,
+                    string_overrides,
+                });
             }
-        }
-
-        let mut string_overrides: BTreeMap<String, String> = BTreeMap::new();
-        let mut blocking_clauses: Vec<String> = Vec::new();
-        for (field_var, reqs) in by_field {
-            let cache_key: Vec<(String, bool)> =
-                reqs.iter().map(|(e, v)| (e.var_name.clone(), *v)).collect();
-            let res = if let Some(cached) = cache.get(&cache_key) {
-                cached.clone()
-            } else {
-                let computed = oracle.check_conjunction(schema.domain_re, &reqs)?;
-                cache.insert(cache_key, computed.clone());
-                computed
-            };
-            match res {
-                RegLanResult::Sat(witness) => {
-                    string_overrides.insert(field_var.to_string(), witness);
+            RefineStep::Block(clauses) => {
+                for clause in clauses {
+                    main_z3.send(&clause)?;
                 }
-                RegLanResult::UnsatCore(core_names) => {
-                    blocking_clauses.push(build_blocking_clause(&core_names, &support));
-                }
-                RegLanResult::Unknown => return Ok(CegarModel::Unknown),
             }
-        }
-
-        if blocking_clauses.is_empty() {
-            return Ok(CegarModel::Sat {
-                bindings,
-                string_overrides,
-            });
-        }
-        // Assert all learned conflict clauses at scope 0 so future queries benefit too.
-        for clause in blocking_clauses {
-            main_z3.send(&clause)?;
+            RefineStep::Unknown => return Ok(CegarModel::Unknown),
         }
     }
 

@@ -13,9 +13,9 @@ pub mod ir;
 pub use error::ParseError;
 pub use eval::eval_concrete;
 pub use ir::{
-    infer_context_kinds, Atom, BoolExpr, CidrBlock, CidrTarget, ConcreteRequest, ConcreteTrace,
-    ContextKind, ContextValue, Dialect, Effect, NumericCmp, PolicyIr, PolicySemantics, Statement,
-    StringField, StringPattern,
+    infer_context_kinds, validate_policy_unicode, validate_request_types, Atom, BoolExpr,
+    CidrBlock, CidrTarget, ConcreteRequest, ConcreteTrace, ContextKind, ContextValue, Dialect,
+    Effect, NumericCmp, PolicyIr, PolicySemantics, Statement, StringField, StringPattern,
 };
 
 pub fn parse_policy(dialect: Dialect, input: &str) -> Result<PolicyIr, ParseError> {

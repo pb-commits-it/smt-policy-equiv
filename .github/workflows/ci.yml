@@ -29,7 +29,7 @@ jobs:
         run: |
           python -m venv .venv
           . .venv/bin/activate
-          pip install --no-cache-dir maturin pytest
+          pip install --no-cache-dir -r requirements-dev.txt
           maturin develop --release -m crates/policy-py/Cargo.toml --locked
           pytest -q
 
@@ -79,9 +79,9 @@ jobs:
           BIN=$(tar -tzf /tmp/cargo-audit.tgz | grep -E '(^|/)cargo-audit$' | head -n1)
           tar -xzf /tmp/cargo-audit.tgz -C /tmp "$BIN"
           "/tmp/$BIN" audit
-      - name: Audit Python build/runtime dependencies with pip-audit
+      - name: Audit pinned Python build/test dependencies with pip-audit
         run: |
           python -m venv .audit-venv
           . .audit-venv/bin/activate
-          pip install --no-cache-dir pip-audit
-          pip-audit --strict
+          pip install --no-cache-dir pip-audit==2.10.1
+          pip-audit -r requirements-dev.txt --strict

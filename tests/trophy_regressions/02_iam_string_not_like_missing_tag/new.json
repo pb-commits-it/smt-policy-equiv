@@ -2,19 +2,13 @@
   "Version": "2012-10-17",
   "Statement": [
     {
-      "Sid": "AllowS3Write",
+      "Sid": "AllowNonRestrictedWriteBug",
       "Effect": "Allow",
-      "Action": "s3:PutObject",
-      "Resource": "arn:aws:s3:::finance-ledger/*"
-    },
-    {
-      "Sid": "RequireProdTagBug",
-      "Effect": "Deny",
       "Action": "s3:PutObject",
       "Resource": "arn:aws:s3:::finance-ledger/*",
       "Condition": {
         "StringNotLike": {
-          "aws:RequestTag/env": "prod-*"
+          "aws:RequestTag/env": "restricted-*"
         }
       }
     }

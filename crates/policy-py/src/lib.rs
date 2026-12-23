@@ -1,9 +1,12 @@
+#![deny(unsafe_code)]
+
 use std::sync::Mutex;
 
 use policy_ir::{parse_policy, Dialect};
 use policy_smt::{
     audit_policy as smt_audit_policy, check_subsumes as smt_check_subsumes,
-    diff_policies as smt_diff_policies, emit_diff_smtlib2, SmtError, Z3Solver,
+    diff_policies as smt_diff_policies, emit_diff_smtlib2, solver::DEFAULT_TIMEOUT_MS, SmtError,
+    Z3Solver,
 };
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
@@ -129,8 +132,9 @@ struct PolicyProver {
 #[pymethods]
 impl PolicyProver {
     #[new]
-    fn new() -> PyResult<Self> {
-        let solver = Z3Solver::new().map_err(smt_err_to_py)?;
+    #[pyo3(signature = (timeout_ms=DEFAULT_TIMEOUT_MS))]
+    fn new(timeout_ms: u64) -> PyResult<Self> {
+        let solver = Z3Solver::with_timeout(timeout_ms).map_err(smt_err_to_py)?;
         Ok(Self {
             solver: Mutex::new(solver),
         })

@@ -140,7 +140,6 @@ fn resolve_ip_target(target: &CidrTarget, req: &ConcreteRequest) -> Option<std::
         CidrTarget::SourceIp => req.source_ip,
         CidrTarget::ContextIp(key) => match req.context.get(key) {
             Some(ContextValue::Ip(ip)) => Some(*ip),
-            Some(ContextValue::String(s)) => s.parse().ok(),
             _ => None,
         },
     }

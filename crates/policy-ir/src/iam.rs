@@ -3,7 +3,9 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::error::{check_glob_bounds, check_input_size, ParseError, MAX_STATEMENTS};
+use crate::error::{
+    check_glob_bounds, check_input_size, check_smt_unicode, ParseError, MAX_STATEMENTS,
+};
 use crate::iam_cond::lower_conditions;
 use crate::ir::{
     infer_context_kinds, Atom, BoolExpr, Dialect, Effect, PolicyIr, PolicySemantics, Statement,
@@ -203,6 +205,7 @@ fn lower_raw_principal(p: &RawPrincipal, stmt_id: &str) -> Result<BoolExpr, Pars
                 }
                 for v in vals.as_slice() {
                     reject_policy_var(v)?;
+                    check_smt_unicode(v)?;
                     if v == "*" {
                         return Ok(BoolExpr::True);
                     }

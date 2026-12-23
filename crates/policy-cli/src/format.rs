@@ -2,6 +2,21 @@ use std::fmt::Write as _;
 
 use policy_smt::{AuditFinding, Counterexample, DiffVerdict, SubsumesVerdict};
 
+/// Escape ASCII/Unicode control characters so untrusted policy IDs cannot inject ANSI escapes.
+pub fn sanitize_terminal(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if c.is_control() {
+            for esc in c.escape_default() {
+                out.push(esc);
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 pub fn format_diff_text(verdict: &DiffVerdict) -> String {
     match verdict {
         DiffVerdict::Equivalent => {
@@ -46,7 +61,13 @@ pub fn format_audit_text(findings: &[AuditFinding]) -> String {
     }
     let mut out = format!("AUDIT: {} FINDING(S)\n", findings.len());
     for f in findings {
-        let _ = writeln!(out, "  - [{:?}] {}: {}", f.kind, f.statement_id, f.message);
+        let _ = writeln!(
+            out,
+            "  - [{:?}] {}: {}",
+            f.kind,
+            sanitize_terminal(&f.statement_id),
+            sanitize_terminal(&f.message)
+        );
     }
     out
 }
@@ -64,16 +85,18 @@ fn write_counterexample(out: &mut String, cx: &Counterexample) {
     let _ = writeln!(out, "  proto     : {}", cx.proto);
     if !cx.context.is_empty() {
         let ctx_json = serde_json::to_string(&cx.context).unwrap_or_else(|_| "{}".to_string());
-        let _ = writeln!(out, "  context   : {ctx_json}");
+        let _ = writeln!(out, "  context   : {}", sanitize_terminal(&ctx_json));
     }
     let _ = writeln!(
         out,
         "  old_eval  : allowed={} ({})",
-        cx.old_decision.allowed, cx.old_decision.reason
+        cx.old_decision.allowed,
+        sanitize_terminal(&cx.old_decision.reason)
     );
     let _ = writeln!(
         out,
         "  new_eval  : allowed={} ({})",
-        cx.new_decision.allowed, cx.new_decision.reason
+        cx.new_decision.allowed,
+        sanitize_terminal(&cx.new_decision.reason)
     );
 }

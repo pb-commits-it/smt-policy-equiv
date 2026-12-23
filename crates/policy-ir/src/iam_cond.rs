@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 
-use crate::error::{check_glob_bounds, ParseError};
+use crate::error::{check_glob_bounds, check_smt_unicode, ParseError};
 use crate::iam::{reject_policy_var, OneOrMany};
 use crate::ir::{Atom, BoolExpr, CidrBlock, CidrTarget, NumericCmp, StringField, StringPattern};
 
@@ -12,6 +12,8 @@ pub(crate) fn lower_conditions(
     let mut out = Vec::new();
     for (op, key_map) in conditions {
         for (raw_key, raw_vals) in key_map {
+            reject_policy_var(raw_key)?;
+            check_smt_unicode(raw_key)?;
             let key = raw_key.to_ascii_lowercase();
             let vals = raw_vals.as_slice();
             if vals.is_empty() {
@@ -83,9 +85,13 @@ fn lower_single_condition(op: &str, key: &str, vals: &[Value]) -> Result<BoolExp
     }
 }
 
-fn wrap_presence(present_atom: Atom, inner: BoolExpr, if_exists: bool) -> BoolExpr {
+/// AWS IAM presence semantics:
+/// - Positive operators evaluate to `false` when the key is absent, unless suffixed with `IfExists`.
+/// - Negated operators (`StringNot*`, `ArnNot*`, `NotIpAddress`, `NumericNotEquals`) evaluate to
+///   `true` when the key is absent (both with and without `IfExists`).
+fn wrap_presence(present_atom: Atom, inner: BoolExpr, true_if_absent: bool) -> BoolExpr {
     let p = BoolExpr::Atom(present_atom);
-    if if_exists {
+    if true_if_absent {
         BoolExpr::or(vec![BoolExpr::negate(p), inner])
     } else {
         BoolExpr::and(vec![p, inner])
@@ -136,6 +142,7 @@ where
             ParseError::InvalidSchema(format!("expected string condition value for key `{key}`"))
         })?;
         reject_policy_var(s)?;
+        check_smt_unicode(s)?;
         let pattern = mk_pat(s.to_string());
         if let StringPattern::Glob { pattern: ref g, .. } = pattern {
             check_glob_bounds(g)?;
@@ -156,7 +163,7 @@ where
             key: key.to_string(),
         },
         inner,
-        if_exists,
+        if_exists || negated,
     ))
 }
 
@@ -185,7 +192,11 @@ fn lower_ip_op(
     } else {
         any_match
     };
-    Ok(wrap_presence(Atom::IpPresent { target }, inner, if_exists))
+    Ok(wrap_presence(
+        Atom::IpPresent { target },
+        inner,
+        if_exists || negated,
+    ))
 }
 
 fn lower_num_op(
@@ -215,7 +226,7 @@ fn lower_num_op(
             key: key.to_string(),
         },
         inner,
-        if_exists,
+        if_exists || negated,
     ))
 }
 

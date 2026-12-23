@@ -2,6 +2,9 @@
 set -euo pipefail
 
 export PATH="$HOME/.cargo/bin:$PWD/.toolchain/bin:$PATH"
+if [ -z "${Z3_BIN:-}" ] && [ -x "$PWD/.toolchain/bin/z3" ]; then
+  export Z3_BIN="$PWD/.toolchain/bin/z3"
+fi
 
 echo "[verify] rustfmt + clippy (MSRV 1.85.0)"
 if rustup toolchain list 2>/dev/null | grep -q '^1\.85\.0'; then

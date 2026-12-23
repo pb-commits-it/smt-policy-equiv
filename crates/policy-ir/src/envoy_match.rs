@@ -2,7 +2,7 @@ use std::net::IpAddr;
 
 use serde::Deserialize;
 
-use crate::error::ParseError;
+use crate::error::{check_smt_unicode, ParseError};
 use crate::ir::{Atom, BoolExpr, CidrBlock, CidrTarget, StringField, StringPattern};
 
 #[derive(Debug, Deserialize)]
@@ -60,21 +60,25 @@ pub(crate) fn lower_string_matcher(
         ));
     }
     let pattern = if let Some(ref v) = matcher.exact {
+        check_smt_unicode(v)?;
         StringPattern::Exact {
             value: v.clone(),
             case_sensitive: cs,
         }
     } else if let Some(ref v) = matcher.prefix {
+        check_smt_unicode(v)?;
         StringPattern::Prefix {
             value: v.clone(),
             case_sensitive: cs,
         }
     } else if let Some(ref v) = matcher.suffix {
+        check_smt_unicode(v)?;
         StringPattern::Suffix {
             value: v.clone(),
             case_sensitive: cs,
         }
     } else if let Some(ref v) = matcher.contains {
+        check_smt_unicode(v)?;
         StringPattern::Contains {
             value: v.clone(),
             case_sensitive: cs,
@@ -91,6 +95,7 @@ pub(crate) fn lower_header_matcher(hm: &RawHeaderMatcher) -> Result<BoolExpr, Pa
             "header safe_regex_match is not supported".to_string(),
         ));
     }
+    check_smt_unicode(&hm.name)?;
     let lowered_name = hm.name.to_ascii_lowercase();
     let (field, ctx_key) = match lowered_name.as_str() {
         ":path" => (StringField::Resource, None),
@@ -142,6 +147,7 @@ pub(crate) fn lower_header_matcher(hm: &RawHeaderMatcher) -> Result<BoolExpr, Pa
         let match_expr = if let Some(ref sm) = hm.string_match {
             lower_string_matcher(sm, field)?
         } else if let Some(ref v) = hm.exact_match {
+            check_smt_unicode(v)?;
             BoolExpr::Atom(Atom::StringMatch {
                 field,
                 pattern: StringPattern::Exact {
@@ -150,6 +156,7 @@ pub(crate) fn lower_header_matcher(hm: &RawHeaderMatcher) -> Result<BoolExpr, Pa
                 },
             })
         } else if let Some(ref v) = hm.prefix_match {
+            check_smt_unicode(v)?;
             BoolExpr::Atom(Atom::StringMatch {
                 field,
                 pattern: StringPattern::Prefix {
@@ -158,6 +165,7 @@ pub(crate) fn lower_header_matcher(hm: &RawHeaderMatcher) -> Result<BoolExpr, Pa
                 },
             })
         } else if let Some(ref v) = hm.suffix_match {
+            check_smt_unicode(v)?;
             BoolExpr::Atom(Atom::StringMatch {
                 field,
                 pattern: StringPattern::Suffix {
@@ -166,6 +174,7 @@ pub(crate) fn lower_header_matcher(hm: &RawHeaderMatcher) -> Result<BoolExpr, Pa
                 },
             })
         } else if let Some(ref v) = hm.contains_match {
+            check_smt_unicode(v)?;
             BoolExpr::Atom(Atom::StringMatch {
                 field,
                 pattern: StringPattern::Contains {

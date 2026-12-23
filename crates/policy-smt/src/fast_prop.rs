@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
+use std::time::Instant;
 
 use policy_ir::{ContextKind, PolicyIr};
 
@@ -11,7 +12,7 @@ use crate::model_decode::{decode_concrete_request, verify_counterexample};
 use crate::reglan_oracle::{RegLanOracle, RegLanResult};
 use crate::sexpr::decode_bool;
 use crate::types::Counterexample;
-use crate::z3_proc::{SatStatus, Z3Process};
+use crate::z3_proc::{remaining_ms, SatStatus, Z3Process};
 
 const MAX_PROP_ITERS: usize = 32;
 
@@ -37,12 +38,13 @@ pub fn try_fast_prop_branch(
     expect_old: bool,
     expect_new: bool,
     cache: &mut HashMap<Vec<(String, bool)>, RegLanResult>,
+    deadline: Instant,
 ) -> Result<FastPropOutcome, SmtError> {
     if compiled.ctx_vars.iter().any(|c| c.kind == ContextKind::Int) {
         return Ok(FastPropOutcome::FallbackFullBv);
     }
 
-    main_z3.reset()?;
+    main_z3.reset(deadline)?;
     let mut script = String::new();
     script.push_str("(set-option :produce-models true)\n");
     script.push_str("(declare-const source_ip_present Bool)\n");
@@ -99,12 +101,13 @@ pub fn try_fast_prop_branch(
         .collect();
 
     for _ in 0..MAX_PROP_ITERS {
-        match main_z3.check_sat_tactic("(then simplify tseitin-cnf sat)")? {
+        let _ = remaining_ms(deadline, main_z3.timeout_ms())?;
+        match main_z3.check_sat_tactic("(then simplify tseitin-cnf sat)", deadline)? {
             SatStatus::Unsat => return Ok(FastPropOutcome::Unsat),
             SatStatus::Unknown => return Ok(FastPropOutcome::FallbackFullBv),
             SatStatus::Sat => {}
         }
-        let bindings = main_z3.get_values(&fetch_vars)?;
+        let bindings = main_z3.get_values(&fetch_vars, deadline)?;
         let mut env = HashMap::with_capacity(bindings.len());
         for (k, v) in &bindings {
             env.insert(k.clone(), decode_bool(v)?);
@@ -136,7 +139,7 @@ pub fn try_fast_prop_branch(
                 let Some(orc) = oracle.as_deref_mut() else {
                     return Ok(FastPropOutcome::FallbackFullBv);
                 };
-                let c = orc.check_conjunction(&compiled.domain_re, &reqs)?;
+                let c = orc.check_conjunction(&compiled.domain_re, &reqs, deadline)?;
                 cache.insert(key, c.clone());
                 c
             };
@@ -198,7 +201,7 @@ pub fn try_fast_prop_branch(
                 .collect()
         };
         let mut bv_script = String::from(
-            "(set-logic QF_BV)\n(set-option :produce-models true)\n\
+            "(set-option :produce-models true)\n(set-logic QF_BV)\n\
              (declare-const source_ip (_ BitVec 128))\n\
              (declare-const dst_port (_ BitVec 16))\n\
              (declare-const proto (_ BitVec 8))\n",
@@ -215,9 +218,9 @@ pub fn try_fast_prop_branch(
                 let _ = writeln!(bv_script, "(assert (not {}))", b.smt_expr);
             }
         }
-        main_z3.reset()?;
+        main_z3.reset(deadline)?;
         main_z3.send(&bv_script)?;
-        if main_z3.check_sat()? != SatStatus::Sat {
+        if main_z3.check_sat(deadline)? != SatStatus::Sat {
             return Ok(FastPropOutcome::FallbackFullBv);
         }
         let mut bv_vars = vec![
@@ -231,7 +234,7 @@ pub fn try_fast_prop_branch(
             }
         }
         let mut full_bindings = bindings;
-        full_bindings.extend(main_z3.get_values(&bv_vars)?);
+        full_bindings.extend(main_z3.get_values(&bv_vars, deadline)?);
         let req =
             decode_concrete_request(&full_bindings, &compiled.ctx_vars, Some(&string_overrides))?;
         if let Ok(cx) = verify_counterexample(old, new, &req, expect_old, expect_new) {

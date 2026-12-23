@@ -14,7 +14,7 @@ Lowers multi-dialect access policies into quantifier-free 128-bit bitvectors (`Q
 Unit tests check requests an author remembered to write. Subtle privilege escalations hide in the complement of what was tested:
 
 - **`NotResource` bucket-root leaks:** rewriting `Allow` + `Deny arn:aws:s3:::prod-data/secrets/*` with `NotResource` leaves the exact prefix root `arn:aws:s3:::prod-data/secrets` permitted.
-- **Three-valued `*IfExists` bypasses:** dropping `IfExists` from `StringNotLikeIfExists` turns missing request tags into `false`, skipping an explicit `Deny`.
+- **Three-valued `StringNotLike` / `Null` missing-tag bypasses:** in AWS IAM, negated condition operators (`StringNotLike`, `StringNotEquals`, `NotIpAddress`) evaluate to `true` when the context key is absent; dropping a `Null: false` presence guard from an `Allow` statement permits untagged requests.
 - **Dual-stack IPv4/IPv6 mismatches:** canonical IPv4-mapped IPv6 (`::ffff:192.0.2.0/120` == `192.0.2.0/24`) and IPv4-only `0.0.0.0/0` deny guards leave native IPv6 ranges unblocked.
 - **Envoy `not_rule` path boundaries and `first_match` ACL shadowing:** adding a trailing slash to `/api/admin/` re-exposes `/api/admin`; reordering a `/32` deny beneath a `/24` allow silently shadows the host block.
 
@@ -32,7 +32,8 @@ Unit tests check requests an author remembered to write. Subtle privilege escala
 - **Case-Folding Soundness:** IAM `Action`/`NotAction` globs and `*IgnoreCase` matchers compile to explicit ASCII case-insensitive `(re.union (str.to_re "a") (str.to_re "A"))` regular languages, matching `eval_concrete` character-for-character.
 - **Two-Level Lazy CEGAR + Unified `RegLan` Oracle:** Naive duplicated `str.in_re` atoms stall Z3 (`>3,000 ms` at 50 rules, `>120 s` at 500 rules). `policy-smt` coalesces shared prefixes into compressed `PrefixTrie` `re.union` terms, solves propositional/`QF_BV` abstractions first over a persistent warm `z3 -smt2 -in` pipe (zero C++ FFI), and checks only minimal-implicant active string constraints via unified `(re.inter domain pos... (re.comp (re.union neg...)))`.
 - **Mandatory Soundness Self-Check:** Every `SAT` model from Z3 is evaluated by `policy_ir::eval::eval_concrete`. Any disagreement between Z3 and the concrete Rust interpreter halts with `InternalSoundnessError` (`exit 3`).
-- **Fail-Closed Parsing (`exit 2`):** Unsupported IAM operators (`DateGreaterThan`, `ForAllValues:*`), IAM policy variables (`${...}`), Envoy `safe_regex`, unknown schema fields, conflicting context key types, and inputs exceeding safety bounds (`16 MiB`, `4,096` statements, `64` nesting depth, `64` wildcards per glob) are rejected explicitly rather than approximated.
+- **Fail-Closed Parsing (`exit 2`) & Typed Context Contract:** Unsupported IAM operators (`DateGreaterThan`, `ForAllValues:*`), IAM policy variables (`${...}` in values or condition keys), Envoy `safe_regex`, unknown schema fields, Unicode scalars above SMT-LIB 2.6's `U+2FFFF` string alphabet ceiling, conflicting context key types across compared policies, and inputs exceeding safety bounds (`16 MiB`, `4,096` statements, `64` nesting depth, `64` wildcards per glob) are rejected explicitly rather than approximated. Each context key holds a single inferred sort (`String`, `Int` bounded to signed 64-bit `i64`, `Bool`, or `Ip`), and `Z3Solver` enforces a hard wall-clock deadline (`--timeout-ms` / `PolicyProver(timeout_ms=...)`).
+- **Modeled Dialect Scope:** `ArnLike`/`ArnEquals` compile as case-sensitive globs; Envoy `url_path` and `:path` share the request `resource` field; AWS account-ID principals are matched as literal strings (not implicitly aliased to `arn:aws:iam::<id>:root`).
 
 ## Quickstart
 

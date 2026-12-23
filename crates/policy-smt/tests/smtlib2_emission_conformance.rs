@@ -134,15 +134,17 @@ fn smtlib2_emission_conformance_iam_not_resource_and_if_exists() {
     let smt_bug = emit_diff_smtlib2(&old, &new_bug).expect("emit diff");
     assert_eq!(run_z3_check_sat(&smt_bug), "sat");
 
-    // StringNotLike without IfExists vs with IfExists differs on absent tag
-    let p_no_ie = parse_iam_policy(
+    // Per AWS IAM semantics:
+    // - Negated operators (StringNotLike == StringNotLikeIfExists) evaluate TRUE on absent keys.
+    // - Positive operators (StringLike vs StringLikeIfExists) differ on absent keys.
+    let p_not_like = parse_iam_policy(
         r#"{"Version":"2012-10-17","Statement":[
             {"Effect":"Allow","Action":"s3:*","Resource":"*"},
             {"Effect":"Deny","Action":"s3:*","Resource":"*","Condition":{"StringNotLike":{"aws:RequestTag/env":"prod-*"}}}
         ]}"#,
     )
     .unwrap();
-    let p_ie = parse_iam_policy(
+    let p_not_like_ie = parse_iam_policy(
         r#"{"Version":"2012-10-17","Statement":[
             {"Effect":"Allow","Action":"s3:*","Resource":"*"},
             {"Effect":"Deny","Action":"s3:*","Resource":"*","Condition":{"StringNotLikeIfExists":{"aws:RequestTag/env":"prod-*"}}}
@@ -150,11 +152,28 @@ fn smtlib2_emission_conformance_iam_not_resource_and_if_exists() {
     )
     .unwrap();
     assert_eq!(
-        run_z3_check_sat(&emit_diff_smtlib2(&p_no_ie, &p_ie).unwrap()),
+        run_z3_check_sat(&emit_diff_smtlib2(&p_not_like, &p_not_like_ie).unwrap()),
+        "unsat"
+    );
+
+    let p_like = parse_iam_policy(
+        r#"{"Version":"2012-10-17","Statement":[
+            {"Effect":"Allow","Action":"s3:*","Resource":"*","Condition":{"StringLike":{"aws:RequestTag/env":"prod-*"}}}
+        ]}"#,
+    )
+    .unwrap();
+    let p_like_ie = parse_iam_policy(
+        r#"{"Version":"2012-10-17","Statement":[
+            {"Effect":"Allow","Action":"s3:*","Resource":"*","Condition":{"StringLikeIfExists":{"aws:RequestTag/env":"prod-*"}}}
+        ]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        run_z3_check_sat(&emit_diff_smtlib2(&p_like, &p_like_ie).unwrap()),
         "sat"
     );
     assert_eq!(
-        run_z3_check_sat(&emit_subsumes_smtlib2(&p_ie, &p_no_ie).unwrap()),
+        run_z3_check_sat(&emit_subsumes_smtlib2(&p_like, &p_like_ie).unwrap()),
         "unsat"
     );
 }

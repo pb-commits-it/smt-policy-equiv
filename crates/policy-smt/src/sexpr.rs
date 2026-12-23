@@ -57,7 +57,7 @@ pub fn read_sexpr<R: BufRead>(reader: &mut R) -> Result<SExpr, SmtError> {
         if started && !in_string && depth <= 0 {
             break;
         }
-        if started {
+        if started && !in_string {
             buf.push('\n');
         }
     }

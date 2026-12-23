@@ -2,6 +2,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use policy_ir::{Effect, PolicyIr, PolicySemantics};
 
@@ -15,7 +16,7 @@ use crate::reglan_oracle::{RegLanOracle, RegLanResult};
 use crate::types::{AuditFinding, AuditFindingKind, Counterexample, DiffVerdict, SubsumesVerdict};
 use crate::z3_proc::{resolve_z3_bin, SatStatus, Z3Process};
 
-const DEFAULT_TIMEOUT_MS: u64 = 15_000;
+pub const DEFAULT_TIMEOUT_MS: u64 = 15_000;
 
 /// Persistent warm Z3 policy prover combining BV/Int/Bool abstraction with unified RegLan CEGAR.
 pub struct Z3Solver {
@@ -30,7 +31,12 @@ impl Z3Solver {
         Self::with_config(resolve_z3_bin(), DEFAULT_TIMEOUT_MS)
     }
 
+    pub fn with_timeout(timeout_ms: u64) -> Result<Self, SmtError> {
+        Self::with_config(resolve_z3_bin(), timeout_ms)
+    }
+
     pub fn with_config(z3_bin: PathBuf, timeout_ms: u64) -> Result<Self, SmtError> {
+        let timeout_ms = timeout_ms.max(1);
         let main_z3 = Z3Process::spawn(&z3_bin, timeout_ms)?;
         Ok(Self {
             z3_bin,
@@ -38,6 +44,15 @@ impl Z3Solver {
             main_z3,
             oracle: None,
         })
+    }
+
+    fn deadline(&self) -> Instant {
+        Instant::now() + Duration::from_millis(self.timeout_ms)
+    }
+
+    fn reset_after_error(&mut self) {
+        self.oracle = None;
+        let _ = self.main_z3.respawn();
     }
 
     fn ensure_oracle(&mut self) -> Result<&mut RegLanOracle, SmtError> {
@@ -53,9 +68,29 @@ impl Z3Solver {
         old: &PolicyIr,
         new: &PolicyIr,
     ) -> Result<DiffVerdict, SmtError> {
+        let deadline = self.deadline();
+        let res = self.diff_policies_inner(old, new, deadline);
+        if matches!(
+            res,
+            Err(SmtError::Io(_)
+                | SmtError::SolverProtocol(_)
+                | SmtError::SolverTimeout(_)
+                | SmtError::SolverUnknown(_))
+        ) {
+            self.reset_after_error();
+        }
+        res
+    }
+
+    fn diff_policies_inner(
+        &mut self,
+        old: &PolicyIr,
+        new: &PolicyIr,
+        deadline: Instant,
+    ) -> Result<DiffVerdict, SmtError> {
         let compiled = CompiledPair::compile(old, new)?;
         if compiled.string_atoms.is_empty() {
-            return self.diff_pure_bv(&compiled, old, new);
+            return self.diff_pure_bv(&compiled, old, new, deadline);
         }
 
         let preamble = compiled.emit_preamble(false);
@@ -103,6 +138,7 @@ impl Z3Solver {
                 false,
                 true,
                 &mut cache,
+                deadline,
             )?;
             let reg_fast = try_fast_prop_branch(
                 &mut self.main_z3,
@@ -115,6 +151,7 @@ impl Z3Solver {
                 true,
                 false,
                 &mut cache,
+                deadline,
             )?;
             let esc_done = match esc_fast {
                 FastPropOutcome::Unsat => Some(None),
@@ -138,7 +175,7 @@ impl Z3Solver {
         }
 
         let xor_q = SymBool::or(vec![esc_q.clone(), reg_q.clone()]);
-        self.main_z3.reset()?;
+        self.main_z3.reset(deadline)?;
         self.main_z3.send(&defs)?;
         let first = solve_cegar_scope0(
             &mut self.main_z3,
@@ -147,6 +184,7 @@ impl Z3Solver {
             "(xor auth_old auth_new)",
             &xor_q,
             &mut cache,
+            deadline,
         )?;
         let (escalation, regression) = match first {
             CegarModel::Unsat => return Ok(DiffVerdict::Equivalent),
@@ -174,7 +212,7 @@ impl Z3Solver {
                 }
                 if new_tr.allowed {
                     let esc_cx = verify_counterexample(old, new, &req, false, true)?;
-                    self.main_z3.reset()?;
+                    self.main_z3.reset(deadline)?;
                     self.main_z3.send(&defs)?;
                     let reg_cx = decode_cegar_branch(
                         solve_cegar_scope0(
@@ -184,6 +222,7 @@ impl Z3Solver {
                             "(and auth_old (not auth_new))",
                             &reg_q,
                             &mut cache,
+                            deadline,
                         )?,
                         &compiled,
                         old,
@@ -194,7 +233,7 @@ impl Z3Solver {
                     (Some(esc_cx), reg_cx)
                 } else {
                     let reg_cx = verify_counterexample(old, new, &req, true, false)?;
-                    self.main_z3.reset()?;
+                    self.main_z3.reset(deadline)?;
                     self.main_z3.send(&defs)?;
                     let esc_cx = decode_cegar_branch(
                         solve_cegar_scope0(
@@ -204,6 +243,7 @@ impl Z3Solver {
                             "(and auth_new (not auth_old))",
                             &esc_q,
                             &mut cache,
+                            deadline,
                         )?,
                         &compiled,
                         old,
@@ -231,9 +271,29 @@ impl Z3Solver {
         candidate: &PolicyIr,
         boundary: &PolicyIr,
     ) -> Result<SubsumesVerdict, SmtError> {
+        let deadline = self.deadline();
+        let res = self.check_subsumes_inner(candidate, boundary, deadline);
+        if matches!(
+            res,
+            Err(SmtError::Io(_)
+                | SmtError::SolverProtocol(_)
+                | SmtError::SolverTimeout(_)
+                | SmtError::SolverUnknown(_))
+        ) {
+            self.reset_after_error();
+        }
+        res
+    }
+
+    fn check_subsumes_inner(
+        &mut self,
+        candidate: &PolicyIr,
+        boundary: &PolicyIr,
+        deadline: Instant,
+    ) -> Result<SubsumesVerdict, SmtError> {
         let compiled = CompiledPair::compile(candidate, boundary)?;
         if compiled.string_atoms.is_empty() {
-            self.main_z3.reset()?;
+            self.main_z3.reset(deadline)?;
             let mut init = compiled.emit_preamble(false);
             let _ = writeln!(
                 init,
@@ -255,6 +315,7 @@ impl Z3Solver {
                 boundary,
                 true,
                 false,
+                deadline,
             )?;
             return Ok(match cx {
                 None => SubsumesVerdict::Subsumes,
@@ -264,7 +325,7 @@ impl Z3Solver {
             });
         }
 
-        self.main_z3.reset()?;
+        self.main_z3.reset(deadline)?;
         let mut init = compiled.emit_preamble(false);
         let _ = writeln!(
             init,
@@ -305,6 +366,7 @@ impl Z3Solver {
                 "(and auth_c (not auth_b))",
                 &q,
                 &mut cache,
+                deadline,
             )?,
             &compiled,
             candidate,
@@ -322,9 +384,28 @@ impl Z3Solver {
 
     /// Audit a single policy for unreachable rules, shadowed allows, and redundant denies.
     pub fn audit_policy(&mut self, policy: &PolicyIr) -> Result<Vec<AuditFinding>, SmtError> {
+        let deadline = self.deadline();
+        let res = self.audit_policy_inner(policy, deadline);
+        if matches!(
+            res,
+            Err(SmtError::Io(_)
+                | SmtError::SolverProtocol(_)
+                | SmtError::SolverTimeout(_)
+                | SmtError::SolverUnknown(_))
+        ) {
+            self.reset_after_error();
+        }
+        res
+    }
+
+    fn audit_policy_inner(
+        &mut self,
+        policy: &PolicyIr,
+        deadline: Instant,
+    ) -> Result<Vec<AuditFinding>, SmtError> {
         let compiled = CompiledPair::compile_single(policy)?;
         let use_cegar = !compiled.string_atoms.is_empty();
-        self.main_z3.reset()?;
+        self.main_z3.reset(deadline)?;
         let mut init = compiled.emit_preamble(false);
         for (i, (_, _, expr)) in compiled.stmt_exprs.iter().enumerate() {
             let _ = writeln!(init, "(define-fun _stmt_{i} () Bool {})", expr.to_smt());
@@ -392,6 +473,7 @@ impl Z3Solver {
                         &format!("_stmt_{i}"),
                         expr,
                         &mut cache,
+                        deadline,
                     )? {
                         findings.push(AuditFinding {
                             statement_id: id.clone(),
@@ -413,6 +495,7 @@ impl Z3Solver {
                                 &format!("(and _stmt_{i} (not {all_denies}))"),
                                 &q,
                                 &mut cache,
+                                deadline,
                             )? {
                                 findings.push(AuditFinding {
                                     statement_id: id.clone(),
@@ -432,6 +515,7 @@ impl Z3Solver {
                                 &format!("(and _stmt_{i} {all_allows})"),
                                 &q,
                                 &mut cache,
+                                deadline,
                             )? {
                                 findings.push(AuditFinding {
                                     statement_id: id.clone(),
@@ -456,6 +540,7 @@ impl Z3Solver {
                         &format!("_stmt_{i}"),
                         expr,
                         &mut cache,
+                        deadline,
                     )? {
                         findings.push(AuditFinding {
                             statement_id: id.clone(),
@@ -475,6 +560,7 @@ impl Z3Solver {
                             &format!("(and _stmt_{i} (not {prior_or}))"),
                             &q,
                             &mut cache,
+                            deadline,
                         )? {
                             findings.push(AuditFinding {
                                 statement_id: id.clone(),
@@ -494,6 +580,7 @@ impl Z3Solver {
         Ok(findings)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn is_query_sat(
         &mut self,
         use_cegar: bool,
@@ -501,6 +588,7 @@ impl Z3Solver {
         assert_smt: &str,
         query: &SymBool,
         cache: &mut HashMap<Vec<(String, bool)>, RegLanResult>,
+        deadline: Instant,
     ) -> Result<bool, SmtError> {
         if use_cegar {
             let oracle = self.oracle.as_mut().expect("oracle");
@@ -511,6 +599,7 @@ impl Z3Solver {
                 assert_smt,
                 query,
                 cache,
+                deadline,
             )? {
                 CegarModel::Sat { .. } => Ok(true),
                 CegarModel::Unsat => Ok(false),
@@ -521,12 +610,14 @@ impl Z3Solver {
         }
         self.main_z3
             .send(&format!("(push 1)\n(assert {assert_smt})"))?;
-        let status = self.main_z3.check_sat()?;
+        let status = self.main_z3.check_sat(deadline)?;
         self.main_z3.send("(pop 1)")?;
         match status {
             SatStatus::Sat => Ok(true),
             SatStatus::Unsat => Ok(false),
-            SatStatus::Unknown => Err(SmtError::SolverUnknown(self.main_z3.reason_unknown())),
+            SatStatus::Unknown => Err(SmtError::SolverUnknown(
+                self.main_z3.reason_unknown(deadline),
+            )),
         }
     }
 
@@ -535,6 +626,7 @@ impl Z3Solver {
         compiled: &CompiledPair,
         old: &PolicyIr,
         new: &PolicyIr,
+        deadline: Instant,
     ) -> Result<DiffVerdict, SmtError> {
         if compiled.bv_atoms.len() > 32 {
             let esc_q = SymBool::and(vec![
@@ -557,6 +649,7 @@ impl Z3Solver {
                 false,
                 true,
                 &mut cache,
+                deadline,
             )?;
             let reg_fast = try_fast_prop_branch(
                 &mut self.main_z3,
@@ -569,6 +662,7 @@ impl Z3Solver {
                 true,
                 false,
                 &mut cache,
+                deadline,
             )?;
             let esc_done = match esc_fast {
                 FastPropOutcome::Unsat => Some(None),
@@ -590,7 +684,7 @@ impl Z3Solver {
                 });
             }
         }
-        self.main_z3.reset()?;
+        self.main_z3.reset(deadline)?;
         let mut init = compiled.emit_preamble(false);
         let _ = writeln!(
             init,
@@ -606,21 +700,21 @@ impl Z3Solver {
         let vars = compiled.emit_get_value_vars(false);
         self.main_z3
             .send("(push 1)\n(assert (xor auth_old auth_new))")?;
-        let xor_status = self.main_z3.check_sat()?;
+        let xor_status = self.main_z3.check_sat(deadline)?;
         match xor_status {
             SatStatus::Unsat => {
-                let _ = self.main_z3.send("(pop 1)");
+                self.main_z3.send("(pop 1)")?;
                 return Ok(DiffVerdict::Equivalent);
             }
             SatStatus::Unknown => {
-                let reason = self.main_z3.reason_unknown();
+                let reason = self.main_z3.reason_unknown(deadline);
                 let _ = self.main_z3.send("(pop 1)");
                 return Err(SmtError::SolverUnknown(format!(
                     "Z3 returned unknown: {reason}"
                 )));
             }
             SatStatus::Sat => {
-                let _ = self.main_z3.send("(pop 1)");
+                self.main_z3.send("(pop 1)")?;
             }
         }
         let escalation = self.check_branch_pure_bv(
@@ -631,6 +725,7 @@ impl Z3Solver {
             new,
             false,
             true,
+            deadline,
         )?;
         let regression = self.check_branch_pure_bv(
             "(and auth_old (not auth_new))",
@@ -640,6 +735,7 @@ impl Z3Solver {
             new,
             true,
             false,
+            deadline,
         )?;
         Ok(match (escalation, regression) {
             (None, None) => DiffVerdict::Equivalent,
@@ -660,20 +756,21 @@ impl Z3Solver {
         new: &PolicyIr,
         expect_old: bool,
         expect_new: bool,
+        deadline: Instant,
     ) -> Result<Option<Counterexample>, SmtError> {
         self.main_z3
             .send(&format!("(push 1)\n(assert {assertion})"))?;
-        let status = self.main_z3.check_sat()?;
+        let status = self.main_z3.check_sat(deadline)?;
         let result = match status {
             SatStatus::Unsat => Ok(None),
             SatStatus::Unknown => {
-                let reason = self.main_z3.reason_unknown();
+                let reason = self.main_z3.reason_unknown(deadline);
                 Err(SmtError::SolverUnknown(format!(
                     "Z3 returned unknown: {reason}"
                 )))
             }
             SatStatus::Sat => {
-                let bindings = self.main_z3.get_values(vars)?;
+                let bindings = self.main_z3.get_values(vars, deadline)?;
                 let empty_strs = std::collections::BTreeMap::new();
                 let req =
                     decode_concrete_request(&bindings, &compiled.ctx_vars, Some(&empty_strs))?;

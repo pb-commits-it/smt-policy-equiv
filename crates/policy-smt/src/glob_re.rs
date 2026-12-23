@@ -222,7 +222,12 @@ where
         }
     }
     if used_printable.len() >= 95 {
-        extra_chars.insert('\u{00a1}');
+        if let Some(fresh) = (0x00A1u32..=0x2FFFFu32)
+            .filter_map(char::from_u32)
+            .find(|c| !extra_chars.contains(c))
+        {
+            extra_chars.insert(fresh);
+        }
     }
     let ascii_range = "(re.range \" \" \"~\")".to_string();
     if extra_chars.is_empty() {
