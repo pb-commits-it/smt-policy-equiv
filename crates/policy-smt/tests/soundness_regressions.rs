@@ -1,8 +1,10 @@
 use std::collections::BTreeMap;
+#[cfg(unix)]
 use std::fs;
 #[cfg(unix)]
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
+#[cfg(unix)]
+use std::process::Command;
 
 use policy_ir::iam::parse_iam_policy;
 use policy_ir::{
@@ -151,10 +153,18 @@ fn regression_hard_wall_clock_timeout_and_solver_recovery() {
         "smt-policy-equiv-hang-z3-{}.sh",
         std::process::id()
     ));
-    fs::write(&script, "#!/bin/sh\nexec sleep 5\n").expect("write mock hanging solver");
-    let mut perms = fs::metadata(&script).unwrap().permissions();
-    perms.set_mode(0o755);
-    fs::set_permissions(&script, perms).unwrap();
+    // Write the executable script from a short-lived child process so this multi-threaded test
+    // binary never holds a writable fd to `script` across concurrent `fork()` calls (avoiding Linux ETXTBSY).
+    let status = Command::new("/bin/sh")
+        .args([
+            "-c",
+            "printf '#!/bin/sh\\nexec sleep 5\\n' > \"$1\" && chmod 755 \"$1\"",
+            "--",
+        ])
+        .arg(&script)
+        .status()
+        .expect("create mock hanging solver");
+    assert!(status.success(), "failed to create mock hanging solver");
 
     let p = parse_iam_policy(
         r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"*"}]}"#,
