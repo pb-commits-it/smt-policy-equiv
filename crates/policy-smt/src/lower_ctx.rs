@@ -30,7 +30,7 @@ pub struct BvAtomEntry {
 }
 
 /// Boolean AST over interned SMT atom symbols, preserved for minimal-implicant extraction in CEGAR.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SymBool {
     True,
     False,
@@ -80,6 +80,8 @@ impl SymBool {
                 other => flat.push(other),
             }
         }
+        flat.sort();
+        flat.dedup();
         match flat.len() {
             0 => SymBool::True,
             1 => flat.pop().unwrap_or(SymBool::True),
@@ -97,6 +99,9 @@ impl SymBool {
                 other => flat.push(other),
             }
         }
+        flat = absorb_complementary_conjuncts(flat);
+        flat.sort();
+        flat.dedup();
         match flat.len() {
             0 => SymBool::False,
             1 => flat.pop().unwrap_or(SymBool::False),
@@ -301,8 +306,13 @@ impl LowerContext {
                 let present = SymBool::Var(self.ip_present_var(target));
                 let ip_var = self.ip_val_var(target);
                 let mut conjuncts = vec![present];
-                for expr in emit_cidr_conjuncts(&ip_var, *cidr) {
-                    conjuncts.push(self.intern_bv_atom(expr));
+                for c in emit_cidr_conjuncts(&ip_var, *cidr) {
+                    let atom = self.intern_bv_atom(c.smt_expr);
+                    conjuncts.push(if c.negated {
+                        SymBool::negate(atom)
+                    } else {
+                        atom
+                    });
                 }
                 SymBool::and(conjuncts)
             }
@@ -358,4 +368,59 @@ fn format_smt_int(v: i64) -> String {
     } else {
         v.to_string()
     }
+}
+
+/// Apply the Boolean consensus identity `(A && L) || (A && !L) <=> A` across sibling conjunctions.
+fn absorb_complementary_conjuncts(items: Vec<SymBool>) -> Vec<SymBool> {
+    if items.len() < 2 {
+        return items;
+    }
+    let mut consumed = vec![false; items.len()];
+    type ConsensusKey = (Vec<SymBool>, SymBool);
+    let mut key_to_pos: HashMap<ConsensusKey, Vec<(usize, bool)>> = HashMap::new();
+
+    for (idx, item) in items.iter().enumerate() {
+        if let SymBool::And(conj) = item {
+            for (k, lit) in conj.iter().enumerate() {
+                let (base_lit, is_neg) = match lit {
+                    SymBool::Not(inner) => ((**inner).clone(), true),
+                    other => (other.clone(), false),
+                };
+                let mut rest = Vec::with_capacity(conj.len() - 1);
+                rest.extend_from_slice(&conj[..k]);
+                rest.extend_from_slice(&conj[k + 1..]);
+                key_to_pos
+                    .entry((rest, base_lit))
+                    .or_default()
+                    .push((idx, is_neg));
+            }
+        }
+    }
+
+    let mut merged = Vec::new();
+    for ((rest, _), hits) in key_to_pos {
+        let pos_idx = hits
+            .iter()
+            .find(|&&(i, neg)| !neg && !consumed[i])
+            .map(|&(i, _)| i);
+        let neg_idx = hits
+            .iter()
+            .find(|&&(i, neg)| neg && !consumed[i])
+            .map(|&(i, _)| i);
+        if let (Some(p), Some(n)) = (pos_idx, neg_idx) {
+            consumed[p] = true;
+            consumed[n] = true;
+            merged.push(SymBool::and(rest));
+        }
+    }
+
+    if merged.is_empty() {
+        return items;
+    }
+    for (idx, item) in items.into_iter().enumerate() {
+        if !consumed[idx] {
+            merged.push(item);
+        }
+    }
+    merged
 }

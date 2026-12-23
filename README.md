@@ -1,0 +1,123 @@
+# smt-policy-equiv
+
+Decidable SMT-LIB 2.6 compiler and equivalence prover (`policy-prove` CLI + `smt_policy_equiv` Python SDK) for **AWS IAM JSON**, **Envoy v3 HTTP RBAC**, and **stateless IPv4/IPv6 CIDR firewall rulesets**.
+
+Lowers multi-dialect access policies into quantifier-free 128-bit bitvectors (`QF_BV`) and regular-language string constraints (`QF_SLIA` `RegLan`), proves `Auth(P_new, r) XOR Auth(P_old, r)` under `300 ms` p95 on 500-rule refactors, and round-trip checks every `SAT` witness through an independent, zero-SMT Rust evaluator (`eval_concrete`) before emitting a counterexample.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/smt-pipeline-dark.svg">
+  <img alt="smt-policy-equiv verification pipeline and measured 500-rule CPU latency" src="assets/smt-pipeline.svg" width="100%">
+</picture>
+
+## Why Policy Refactoring Breaks Quietly
+
+Unit tests check requests an author remembered to write. Subtle privilege escalations hide in the complement of what was tested:
+
+- **`NotResource` bucket-root leaks:** rewriting `Allow` + `Deny arn:aws:s3:::prod-data/secrets/*` with `NotResource` leaves the exact prefix root `arn:aws:s3:::prod-data/secrets` permitted.
+- **Three-valued `*IfExists` bypasses:** dropping `IfExists` from `StringNotLikeIfExists` turns missing request tags into `false`, skipping an explicit `Deny`.
+- **Dual-stack IPv4/IPv6 mismatches:** canonical IPv4-mapped IPv6 (`::ffff:192.0.2.0/120` == `192.0.2.0/24`) and IPv4-only `0.0.0.0/0` deny guards leave native IPv6 ranges unblocked.
+- **Envoy `not_rule` path boundaries and `first_match` ACL shadowing:** adding a trailing slash to `/api/admin/` re-exposes `/api/admin`; reordering a `/32` deny beneath a `/24` allow silently shadows the host block.
+
+`smt-policy-equiv` proves equivalence exhaustively across the entire request domain or synthesizes a concrete request tuple `(principal, action, resource, source_ip, dst_port, proto, context)` verified by `eval_concrete`.
+
+## Architecture & Formal Semantics
+
+### Exact Effective-Access Semantics
+
+- **IAM & Envoy RBAC (`ExplicitDenyOverrides`):**
+  `Auth(P, r) := (OR_{s in Allows} match(s, r)) AND NOT (OR_{d in Denies} match(d, r))`
+- **CIDR Firewall ACLs (`FirstMatch`):**
+  Linear-size nested `(ite match(r_0) eff_0 (ite match(r_1) eff_1 ... default))`, preserving exact rule order.
+- **IPv4/IPv6 Canonicalization:** IPv4 `a.b.c.d/p` embeds at `::ffff:0:0/96` as `(_ BitVec 128)` with prefix length `96 + p`. Non-nibble masks split at 4-bit boundaries so `/24` parents and `/25../27` subnets share bitvector atoms via CSE.
+- **Case-Folding Soundness:** IAM `Action`/`NotAction` globs and `*IgnoreCase` matchers compile to explicit ASCII case-insensitive `(re.union (str.to_re "a") (str.to_re "A"))` regular languages, matching `eval_concrete` character-for-character.
+- **Two-Level Lazy CEGAR + Unified `RegLan` Oracle:** Naive duplicated `str.in_re` atoms stall Z3 (`>3,000 ms` at 50 rules, `>120 s` at 500 rules). `policy-smt` coalesces shared prefixes into compressed `PrefixTrie` `re.union` terms, solves propositional/`QF_BV` abstractions first over a persistent warm `z3 -smt2 -in` pipe (zero C++ FFI), and checks only minimal-implicant active string constraints via unified `(re.inter domain pos... (re.comp (re.union neg...)))`.
+- **Mandatory Soundness Self-Check:** Every `SAT` model from Z3 is evaluated by `policy_ir::eval::eval_concrete`. Any disagreement between Z3 and the concrete Rust interpreter halts with `InternalSoundnessError` (`exit 3`).
+- **Fail-Closed Parsing (`exit 2`):** Unsupported IAM operators (`DateGreaterThan`, `ForAllValues:*`), IAM policy variables (`${...}`), Envoy `safe_regex`, unknown schema fields, conflicting context key types, and inputs exceeding safety bounds (`16 MiB`, `4,096` statements, `64` nesting depth, `64` wildcards per glob) are rejected explicitly rather than approximated.
+
+## Quickstart
+
+### Prerequisites
+
+- Rust `1.85+` and `z3` on `PATH` (or `Z3_BIN=/path/to/z3`)
+- Python `3.12+` and `maturin` for the Python SDK (`smt_policy_equiv`)
+
+### CLI (`policy-prove`)
+
+```bash
+cargo build --release -p policy-cli
+
+# Prove equivalence (text, json, or SARIF 2.1.0)
+./target/release/policy-prove diff --dialect iam \
+  tests/trophy_regressions/01_iam_not_resource_bucket_root/old.json \
+  tests/trophy_regressions/01_iam_not_resource_bucket_root/new.json \
+  --format sarif
+
+# Check whether a candidate policy stays within a permission boundary
+./target/release/policy-prove subsumes --dialect cidr candidate.json boundary.json --format json
+
+# Audit a single policy for unreachable, shadowed, or redundant rules
+./target/release/policy-prove audit --dialect iam policy.json
+
+# Emit standalone SMT-LIB 2.6 script directly to stdout
+./target/release/policy-prove emit-smt2 --dialect iam old.json new.json > query.smt2
+```
+
+**Exit codes:** `0` `Equivalent` / `Subsumes` / clean audit · `1` `NonEquivalent` / `NotSubsumed` / audit findings · `2` parse/schema/I/O error · `3` internal soundness check failure.
+
+### Python SDK (`smt_policy_equiv`)
+
+```bash
+python3 -m venv .venv && . .venv/bin/activate
+pip install maturin pytest
+maturin develop --release -m crates/policy-py/Cargo.toml
+```
+
+```python
+import smt_policy_equiv as spe
+
+verdict = spe.diff_policies(old_json, new_json, dialect="iam")
+# {"status": "equivalent"} or {"status": "non_equivalent", "escalation": {...}, "regression": ...}
+
+prover = spe.PolicyProver()  # Reuses a persistent warm Z3 session across calls (releases GIL)
+sub = prover.check_subsumes(candidate_json, boundary_json, dialect="cidr")
+findings = spe.audit_policy(envoy_json, dialect="envoy")
+smt2_script = spe.emit_smtlib2(old_json, new_json, dialect="iam")
+```
+
+## Cloud-Security Trophy Corpus
+
+All 6 fixtures under `tests/trophy_regressions/` are verified end-to-end in `tests/test_bench_500_rules.py`:
+
+| Fixture | Dialect | Concrete Witness Synthesized & Verified (`eval_concrete`) |
+|---|---|---|
+| `01_iam_not_resource_bucket_root` | `iam` | `action="S3:GETOBJECT"`, `resource="arn:aws:s3:::prod-data/secrets"` |
+| `02_iam_string_not_like_missing_tag` | `iam` | `action="S3:PUTOBJECT"`, `resource="arn:aws:s3:::finance-ledger/"`, `context={}` |
+| `03_iam_ipv6_mapped_dual_stack_bypass` | `iam` | `resource="arn:aws:s3:::internal-artifacts/"`, `source_ip="ffff:ffff:ffff:ffff:ffff:0:3fff:fd00"` |
+| `04_iam_not_action_service_leak` | `iam` | `action=""` (outside `s3:Put*`/`s3:Delete*`), `resource="arn:aws:s3:::analytics-lake/"` |
+| `05_envoy_not_rule_path_normalization` | `envoy` | `resource="/api/admin"` (trailing-slash bypass of `not_rule` `/api/admin/`) |
+| `06_cidr_first_match_rule_reorder` | `cidr` | `source_ip="192.0.2.5"`, `dst_port=443`, `proto=6` (shadowed `/32` deny) |
+
+## Measured CPU Performance & Differential Fuzzing
+
+Recorded on `x86_64` Linux (Ubuntu 24.04, Z3 `5.4.1`, Rust `1.85.0` / release, Python `3.12.3`, CPU-only; GPU: not measured) via `scripts/bench.py` (`n = 21` warm iterations per case):
+
+| Benchmark (`500` statements) | Verdict | Min | p50 | p95 | Max |
+|---|---|---:|---:|---:|---:|
+| IAM 500-rule trie refactor | `equivalent` | `9.82 ms` | `11.40 ms` | **`14.11 ms`** | `15.12 ms` |
+| IAM 500-rule trie refactor (rule-499 leak) | `non_equivalent` | `25.43 ms` | `35.45 ms` | **`56.43 ms`** | `59.09 ms` |
+| IAM + CIDR 500-rule `/24 → 2×/25` split | `equivalent` | `26.73 ms` | `29.56 ms` | **`151.46 ms`** | `152.78 ms` |
+| IAM + CIDR 500-rule `/24 → 2×/25` split (bug) | `non_equivalent` | `45.72 ms` | `115.68 ms` | **`240.33 ms`** | `241.36 ms` |
+| Naive unfactored `str.in_re` + `bvand` baseline | timeout | `>120,000 ms` | — | — | — |
+
+- **Differential fuzzing (`crates/policy-smt/tests/differential_fuzz.rs`):** `10,000` `proptest`-generated random policy pairs (`2,000` IAM basic, `2,000` IAM conditions, `2,000` Envoy RBAC, `2,000` CIDR ACL, `2,000` diff + subsumes) checked across `256` concrete boundary probes per `Equivalent` verdict and `eval_concrete` round-trip per `NonEquivalent` witness — **`0` false counterexamples, `0` unsound equivalences** (`31.8 s` total).
+
+### Reproduce All Verification Checks
+
+```bash
+./scripts/verify.sh
+python scripts/bench.py
+```
+
+## License
+
+MIT License — Copyright (c) 2026 Paul E. Bergeron. See [LICENSE](LICENSE).

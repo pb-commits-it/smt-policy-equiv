@@ -1,0 +1,22 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "AllowS3Write",
+      "Effect": "Allow",
+      "Action": "s3:PutObject",
+      "Resource": "arn:aws:s3:::finance-ledger/*"
+    },
+    {
+      "Sid": "RequireProdTag",
+      "Effect": "Deny",
+      "Action": "s3:PutObject",
+      "Resource": "arn:aws:s3:::finance-ledger/*",
+      "Condition": {
+        "StringNotLikeIfExists": {
+          "aws:RequestTag/env": "prod-*"
+        }
+      }
+    }
+  ]
+}

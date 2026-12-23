@@ -1,0 +1,17 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "AllowNonSecretsRefactored",
+      "Effect": "Allow",
+      "Action": ["s3:GetObject", "s3:ListBucket"],
+      "NotResource": "arn:aws:s3:::prod-data/secrets/*"
+    },
+    {
+      "Sid": "DenyOutsideProdBucket",
+      "Effect": "Deny",
+      "Action": "s3:*",
+      "NotResource": ["arn:aws:s3:::prod-data", "arn:aws:s3:::prod-data/*"]
+    }
+  ]
+}

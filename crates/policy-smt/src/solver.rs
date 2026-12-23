@@ -5,8 +5,9 @@ use std::path::PathBuf;
 
 use policy_ir::{Effect, PolicyIr, PolicySemantics};
 
-use crate::cegar::{solve_cegar_pushed, CegarModel, CegarSchema};
+use crate::cegar::{solve_cegar_pushed, solve_cegar_scope0, CegarModel, CegarSchema};
 use crate::error::SmtError;
+use crate::fast_prop::{try_fast_prop_branch, FastPropOutcome};
 use crate::lower::CompiledPair;
 use crate::lower_ctx::SymBool;
 use crate::model_decode::{decode_concrete_request, verify_counterexample};
@@ -59,7 +60,8 @@ impl Z3Solver {
 
         let preamble = compiled.emit_preamble(false);
         let defs = format!(
-            "{preamble}(define-fun auth_old () Bool {})\n(define-fun auth_new () Bool {})\n",
+            "{preamble}(declare-const auth_old Bool)\n(assert (= auth_old {}))\n\
+             (declare-const auth_new Bool)\n(assert (= auth_new {}))\n",
             compiled.old_auth.to_smt(),
             compiled.new_auth.to_smt()
         );
@@ -89,38 +91,130 @@ impl Z3Solver {
         let oracle = self.oracle.as_mut().expect("oracle");
         let mut cache: HashMap<Vec<(String, bool)>, RegLanResult> = HashMap::new();
 
-        self.main_z3.reset()?;
-        self.main_z3.send(&defs)?;
-        let escalation = decode_cegar_branch(
-            solve_cegar_pushed(
+        if compiled.bv_atoms.len() > 32 {
+            let esc_fast = try_fast_prop_branch(
                 &mut self.main_z3,
-                oracle,
-                &schema,
+                Some(oracle),
+                &compiled,
+                old,
+                new,
                 "(and auth_new (not auth_old))",
                 &esc_q,
+                false,
+                true,
                 &mut cache,
-            )?,
-            &compiled,
-            old,
-            new,
-            false,
-            true,
-        )?;
-        let regression = decode_cegar_branch(
-            solve_cegar_pushed(
+            )?;
+            let reg_fast = try_fast_prop_branch(
                 &mut self.main_z3,
-                oracle,
-                &schema,
+                Some(oracle),
+                &compiled,
+                old,
+                new,
                 "(and auth_old (not auth_new))",
                 &reg_q,
+                true,
+                false,
                 &mut cache,
-            )?,
-            &compiled,
-            old,
-            new,
-            true,
-            false,
+            )?;
+            let esc_done = match esc_fast {
+                FastPropOutcome::Unsat => Some(None),
+                FastPropOutcome::Witness(cx) => Some(Some(cx)),
+                FastPropOutcome::FallbackFullBv => None,
+            };
+            let reg_done = match reg_fast {
+                FastPropOutcome::Unsat => Some(None),
+                FastPropOutcome::Witness(cx) => Some(Some(cx)),
+                FastPropOutcome::FallbackFullBv => None,
+            };
+            if let (Some(e), Some(r)) = (esc_done, reg_done) {
+                return Ok(match (e, r) {
+                    (None, None) => DiffVerdict::Equivalent,
+                    (escalation, regression) => DiffVerdict::NonEquivalent {
+                        escalation,
+                        regression,
+                    },
+                });
+            }
+        }
+
+        let xor_q = SymBool::or(vec![esc_q.clone(), reg_q.clone()]);
+        self.main_z3.reset()?;
+        self.main_z3.send(&defs)?;
+        let first = solve_cegar_scope0(
+            &mut self.main_z3,
+            oracle,
+            &schema,
+            "(xor auth_old auth_new)",
+            &xor_q,
+            &mut cache,
         )?;
+        let (escalation, regression) = match first {
+            CegarModel::Unsat => return Ok(DiffVerdict::Equivalent),
+            CegarModel::Unknown => {
+                return Err(SmtError::SolverUnknown(
+                    "CEGAR refinement returned unknown".to_string(),
+                ));
+            }
+            CegarModel::Sat {
+                bindings,
+                string_overrides,
+            } => {
+                let req = decode_concrete_request(
+                    &bindings,
+                    &compiled.ctx_vars,
+                    Some(&string_overrides),
+                )?;
+                let old_tr = policy_ir::eval_concrete(old, &req);
+                let new_tr = policy_ir::eval_concrete(new, &req);
+                if old_tr.allowed == new_tr.allowed {
+                    return Err(SmtError::InternalSoundnessError(format!(
+                        "xor witness produced identical concrete decision ({}) on req={req:?}",
+                        old_tr.allowed
+                    )));
+                }
+                if new_tr.allowed {
+                    let esc_cx = verify_counterexample(old, new, &req, false, true)?;
+                    self.main_z3.reset()?;
+                    self.main_z3.send(&defs)?;
+                    let reg_cx = decode_cegar_branch(
+                        solve_cegar_scope0(
+                            &mut self.main_z3,
+                            oracle,
+                            &schema,
+                            "(and auth_old (not auth_new))",
+                            &reg_q,
+                            &mut cache,
+                        )?,
+                        &compiled,
+                        old,
+                        new,
+                        true,
+                        false,
+                    )?;
+                    (Some(esc_cx), reg_cx)
+                } else {
+                    let reg_cx = verify_counterexample(old, new, &req, true, false)?;
+                    self.main_z3.reset()?;
+                    self.main_z3.send(&defs)?;
+                    let esc_cx = decode_cegar_branch(
+                        solve_cegar_scope0(
+                            &mut self.main_z3,
+                            oracle,
+                            &schema,
+                            "(and auth_new (not auth_old))",
+                            &esc_q,
+                            &mut cache,
+                        )?,
+                        &compiled,
+                        old,
+                        new,
+                        false,
+                        true,
+                    )?;
+                    (esc_cx, Some(reg_cx))
+                }
+            }
+        };
 
         Ok(match (escalation, regression) {
             (None, None) => DiffVerdict::Equivalent,
@@ -442,6 +536,60 @@ impl Z3Solver {
         old: &PolicyIr,
         new: &PolicyIr,
     ) -> Result<DiffVerdict, SmtError> {
+        if compiled.bv_atoms.len() > 32 {
+            let esc_q = SymBool::and(vec![
+                compiled.new_auth.clone(),
+                SymBool::negate(compiled.old_auth.clone()),
+            ]);
+            let reg_q = SymBool::and(vec![
+                compiled.old_auth.clone(),
+                SymBool::negate(compiled.new_auth.clone()),
+            ]);
+            let mut cache = HashMap::new();
+            let esc_fast = try_fast_prop_branch(
+                &mut self.main_z3,
+                None,
+                compiled,
+                old,
+                new,
+                "(and auth_new (not auth_old))",
+                &esc_q,
+                false,
+                true,
+                &mut cache,
+            )?;
+            let reg_fast = try_fast_prop_branch(
+                &mut self.main_z3,
+                None,
+                compiled,
+                old,
+                new,
+                "(and auth_old (not auth_new))",
+                &reg_q,
+                true,
+                false,
+                &mut cache,
+            )?;
+            let esc_done = match esc_fast {
+                FastPropOutcome::Unsat => Some(None),
+                FastPropOutcome::Witness(cx) => Some(Some(cx)),
+                FastPropOutcome::FallbackFullBv => None,
+            };
+            let reg_done = match reg_fast {
+                FastPropOutcome::Unsat => Some(None),
+                FastPropOutcome::Witness(cx) => Some(Some(cx)),
+                FastPropOutcome::FallbackFullBv => None,
+            };
+            if let (Some(e), Some(r)) = (esc_done, reg_done) {
+                return Ok(match (e, r) {
+                    (None, None) => DiffVerdict::Equivalent,
+                    (escalation, regression) => DiffVerdict::NonEquivalent {
+                        escalation,
+                        regression,
+                    },
+                });
+            }
+        }
         self.main_z3.reset()?;
         let mut init = compiled.emit_preamble(false);
         let _ = writeln!(
@@ -456,6 +604,25 @@ impl Z3Solver {
         );
         self.main_z3.send(&init)?;
         let vars = compiled.emit_get_value_vars(false);
+        self.main_z3
+            .send("(push 1)\n(assert (xor auth_old auth_new))")?;
+        let xor_status = self.main_z3.check_sat()?;
+        match xor_status {
+            SatStatus::Unsat => {
+                let _ = self.main_z3.send("(pop 1)");
+                return Ok(DiffVerdict::Equivalent);
+            }
+            SatStatus::Unknown => {
+                let reason = self.main_z3.reason_unknown();
+                let _ = self.main_z3.send("(pop 1)");
+                return Err(SmtError::SolverUnknown(format!(
+                    "Z3 returned unknown: {reason}"
+                )));
+            }
+            SatStatus::Sat => {
+                let _ = self.main_z3.send("(pop 1)");
+            }
+        }
         let escalation = self.check_branch_pure_bv(
             "(and auth_new (not auth_old))",
             &vars,

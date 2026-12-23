@@ -28,6 +28,108 @@ pub enum CegarModel {
     Unknown,
 }
 
+/// Solve `assert_smt` at scope 0 (no `(push 1)`), allowing Z3 to apply full `qfbv` preprocessing.
+pub fn solve_cegar_scope0(
+    main_z3: &mut Z3Process,
+    oracle: &mut RegLanOracle,
+    schema: &CegarSchema<'_>,
+    assert_smt: &str,
+    query: &SymBool,
+    cache: &mut HashMap<Vec<(String, bool)>, RegLanResult>,
+) -> Result<CegarModel, SmtError> {
+    let atom_by_name: HashMap<&str, &StringAtomEntry> = schema
+        .string_atoms
+        .iter()
+        .map(|a| (a.var_name.as_str(), a))
+        .collect();
+
+    main_z3.send(&format!("(assert {assert_smt})"))?;
+
+    for _ in 0..MAX_CEGAR_ITERS {
+        match main_z3.check_sat()? {
+            SatStatus::Unsat => return Ok(CegarModel::Unsat),
+            SatStatus::Unknown => return Ok(CegarModel::Unknown),
+            SatStatus::Sat => {}
+        }
+        let bindings = main_z3.get_values(schema.fetch_vars)?;
+        match refine_cegar_model(&bindings, oracle, schema, query, &atom_by_name, cache)? {
+            RefineStep::Witness(string_overrides) => {
+                return Ok(CegarModel::Sat {
+                    bindings,
+                    string_overrides,
+                });
+            }
+            RefineStep::Block(clauses) => {
+                for clause in clauses {
+                    main_z3.send(&clause)?;
+                }
+            }
+            RefineStep::Unknown => return Ok(CegarModel::Unknown),
+        }
+    }
+    Ok(CegarModel::Unknown)
+}
+
+enum RefineStep {
+    Witness(BTreeMap<String, String>),
+    Block(Vec<String>),
+    Unknown,
+}
+
+fn refine_cegar_model(
+    bindings: &BTreeMap<String, SExpr>,
+    oracle: &mut RegLanOracle,
+    schema: &CegarSchema<'_>,
+    query: &SymBool,
+    atom_by_name: &HashMap<&str, &StringAtomEntry>,
+    cache: &mut HashMap<Vec<(String, bool)>, RegLanResult>,
+) -> Result<RefineStep, SmtError> {
+    let bool_env = extract_bool_env(bindings, schema)?;
+    let (eval_ok, support) = collect_minimal_support(query, &bool_env);
+    if !eval_ok {
+        return Ok(RefineStep::Unknown);
+    }
+
+    let mut by_field: BTreeMap<&str, Vec<(&StringAtomEntry, bool)>> = BTreeMap::new();
+    for (name, val) in &support {
+        if let Some(&entry) = atom_by_name.get(name.as_str()) {
+            by_field
+                .entry(entry.smt_field_var.as_str())
+                .or_default()
+                .push((entry, *val));
+        }
+    }
+
+    let mut string_overrides: BTreeMap<String, String> = BTreeMap::new();
+    let mut blocking_clauses: Vec<String> = Vec::new();
+    for (field_var, reqs) in by_field {
+        let cache_key: Vec<(String, bool)> =
+            reqs.iter().map(|(e, v)| (e.var_name.clone(), *v)).collect();
+        let res = if let Some(cached) = cache.get(&cache_key) {
+            cached.clone()
+        } else {
+            let computed = oracle.check_conjunction(schema.domain_re, &reqs)?;
+            cache.insert(cache_key, computed.clone());
+            computed
+        };
+        match res {
+            RegLanResult::Sat(witness) => {
+                string_overrides.insert(field_var.to_string(), witness);
+            }
+            RegLanResult::UnsatCore(core_names) => {
+                blocking_clauses.push(build_blocking_clause(&core_names, &support));
+            }
+            RegLanResult::Unknown => return Ok(RefineStep::Unknown),
+        }
+    }
+
+    if blocking_clauses.is_empty() {
+        Ok(RefineStep::Witness(string_overrides))
+    } else {
+        Ok(RefineStep::Block(blocking_clauses))
+    }
+}
+
 /// Solve `assert_smt` (represented structurally by `query`) inside a `(push 1)` scope on `main_z3`.
 /// Learned string conflict clauses are asserted at scope 0 so subsequent branches reuse them.
 pub fn solve_cegar_pushed(
@@ -172,26 +274,41 @@ pub fn collect_minimal_support(
     expr: &SymBool,
     env: &HashMap<String, bool>,
 ) -> (bool, BTreeMap<String, bool>) {
+    collect_minimal_prefix(expr, env, "_s")
+}
+
+pub fn collect_minimal_bv_support(
+    expr: &SymBool,
+    env: &HashMap<String, bool>,
+) -> (bool, BTreeMap<String, bool>) {
+    collect_minimal_prefix(expr, env, "_b")
+}
+
+fn collect_minimal_prefix(
+    expr: &SymBool,
+    env: &HashMap<String, bool>,
+    prefix: &str,
+) -> (bool, BTreeMap<String, bool>) {
     match expr {
         SymBool::True => (true, BTreeMap::new()),
         SymBool::False => (false, BTreeMap::new()),
         SymBool::Var(v) => {
             let val = env.get(v).copied().unwrap_or(false);
             let mut sup = BTreeMap::new();
-            if v.starts_with("_s") {
+            if v.starts_with(prefix) {
                 sup.insert(v.clone(), val);
             }
             (val, sup)
         }
         SymBool::Not(inner) => {
-            let (v, sup) = collect_minimal_support(inner, env);
+            let (v, sup) = collect_minimal_prefix(inner, env, prefix);
             (!v, sup)
         }
         SymBool::And(xs) => {
             let mut combined = BTreeMap::new();
             let mut best_false: Option<BTreeMap<String, bool>> = None;
             for x in xs {
-                let (v, sup) = collect_minimal_support(x, env);
+                let (v, sup) = collect_minimal_prefix(x, env, prefix);
                 if !v {
                     if best_false
                         .as_ref()
@@ -215,7 +332,7 @@ pub fn collect_minimal_support(
             let mut combined = BTreeMap::new();
             let mut best_true: Option<BTreeMap<String, bool>> = None;
             for x in xs {
-                let (v, sup) = collect_minimal_support(x, env);
+                let (v, sup) = collect_minimal_prefix(x, env, prefix);
                 if v {
                     if best_true.as_ref().is_none_or(|prev| sup.len() < prev.len()) {
                         best_true = Some(sup);
@@ -233,11 +350,11 @@ pub fn collect_minimal_support(
             }
         }
         SymBool::Ite(c, t, e) => {
-            let (cv, mut sup) = collect_minimal_support(c, env);
+            let (cv, mut sup) = collect_minimal_prefix(c, env, prefix);
             let (bv, bsup) = if cv {
-                collect_minimal_support(t, env)
+                collect_minimal_prefix(t, env, prefix)
             } else {
-                collect_minimal_support(e, env)
+                collect_minimal_prefix(e, env, prefix)
             };
             sup.extend(bsup);
             (bv, sup)

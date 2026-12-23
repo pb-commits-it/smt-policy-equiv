@@ -1,0 +1,16 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "AllowCorpOnly",
+      "Effect": "Allow",
+      "Action": "s3:GetObject",
+      "Resource": "arn:aws:s3:::internal-artifacts/*",
+      "Condition": {
+        "IpAddress": {
+          "aws:SourceIp": ["192.0.2.0/24", "2001:db8:cafe::/48"]
+        }
+      }
+    }
+  ]
+}

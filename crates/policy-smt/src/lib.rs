@@ -4,6 +4,7 @@
 pub mod cegar;
 pub mod cidr_bv;
 pub mod error;
+pub mod fast_prop;
 pub mod glob_re;
 pub mod lower;
 pub mod lower_ctx;

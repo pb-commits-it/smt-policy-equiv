@@ -1,0 +1,30 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "AllowAllArtifactsWithSourceIp",
+      "Effect": "Allow",
+      "Action": "s3:GetObject",
+      "Resource": "arn:aws:s3:::internal-artifacts/*",
+      "Condition": {
+        "Null": {
+          "aws:SourceIp": false
+        }
+      }
+    },
+    {
+      "Sid": "DenyNonCorpV4Only",
+      "Effect": "Deny",
+      "Action": "s3:GetObject",
+      "Resource": "arn:aws:s3:::internal-artifacts/*",
+      "Condition": {
+        "IpAddress": {
+          "aws:SourceIp": "0.0.0.0/0"
+        },
+        "NotIpAddress": {
+          "aws:SourceIp": "::ffff:192.0.2.0/120"
+        }
+      }
+    }
+  ]
+}

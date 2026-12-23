@@ -101,7 +101,15 @@ impl Z3Process {
     }
 
     pub fn check_sat(&mut self) -> Result<SatStatus, SmtError> {
-        self.send("(check-sat)")?;
+        self.check_sat_cmd("(check-sat)")
+    }
+
+    pub fn check_sat_tactic(&mut self, tactic: &str) -> Result<SatStatus, SmtError> {
+        self.check_sat_cmd(&format!("(check-sat-using {tactic})"))
+    }
+
+    fn check_sat_cmd(&mut self, cmd: &str) -> Result<SatStatus, SmtError> {
+        self.send(cmd)?;
         let resp = read_sexpr(&mut self.stdout)?;
         match resp {
             SExpr::Atom(ref a) if a == "sat" => Ok(SatStatus::Sat),

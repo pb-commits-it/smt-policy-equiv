@@ -1,0 +1,18 @@
+{
+  "action": "ALLOW",
+  "policies": {
+    "public-api": {
+      "permissions": [
+        {
+          "and_rules": {
+            "rules": [
+              { "url_path": { "path": { "prefix": "/api/" } } },
+              { "not_rule": { "url_path": { "path": { "prefix": "/api/admin" } } } }
+            ]
+          }
+        }
+      ],
+      "principals": [{ "any": true }]
+    }
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "mode": "first_match",
+  "default_action": "deny",
+  "rules": [
+    {
+      "id": "deny-compromised-host",
+      "action": "deny",
+      "cidr": "192.0.2.5/32",
+      "port": 443,
+      "proto": "tcp"
+    },
+    {
+      "id": "allow-edge-subnet",
+      "action": "allow",
+      "cidr": "192.0.2.0/24",
+      "port_range": [443, 8443],
+      "proto": "tcp"
+    }
+  ]
+}
