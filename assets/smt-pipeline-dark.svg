@@ -55,7 +55,7 @@
   <text x="260" y="136" class="sans ink" font-size="13" font-weight="600">Canonical PolicyIr</text>
   <text x="260" y="156" class="mono muted" font-size="9.5">· Allow &amp; ¬Deny / ITE</text>
   <text x="260" y="172" class="mono muted" font-size="9.5">· IPv4 -&gt; ::ffff:0:0/96</text>
-  <text x="260" y="188" class="mono muted" font-size="9.2">· 3-valued *IfExists/Null</text>
+  <text x="260" y="188" class="mono muted" font-size="9.2">· Three-valued *IfExists/Null</text>
   <text x="260" y="206" class="mono muted" font-size="9">Zero silent approximations</text>
 
   <!-- Arrow 2->3 -->
@@ -97,7 +97,7 @@
   <text x="922" y="165" class="mono muted" font-size="10">Rust evaluator checks</text>
   <text x="922" y="180" class="mono muted" font-size="10">every SAT witness.</text>
   <text x="922" y="199" class="mono alert" font-size="9" font-weight="600">Disagreement -&gt; exit 3</text>
-  <text x="922" y="214" class="mono muted" font-size="8">10,000 fuzz pairs · 0 errors</text>
+  <text x="922" y="214" class="mono muted" font-size="8">10,000 fuzz pairs · 0 unsound</text>
 
   <!-- Bottom output strip under pipeline -->
   <line x1="342" y1="218" x2="342" y2="270" stroke="#E9E6DD" stroke-opacity="0.30" stroke-width="1" stroke-dasharray="3,3"/>
@@ -138,7 +138,7 @@
 
   <!-- Row 1 -->
   <text x="36" y="368" class="sans ink" font-size="12" font-weight="600">IAM 500-Rule Trie Refactor (Equiv)</text>
-  <text x="36" y="382" class="mono muted" font-size="9.5">500 S3 bucket prefixes · UNSAT proof</text>
+  <text x="36" y="382" class="mono muted" font-size="9.5">500-rule trie refactor · UNSAT proof</text>
   <rect x="360" y="358" width="17.1" height="18" fill="#5D92F5" rx="2"/>
   <line x1="374.7" y1="367" x2="382.7" y2="367" stroke="#E9E6DD" stroke-width="1.5"/>
   <polygon points="381.2,362 386.2,367 381.2,372 376.2,367" fill="#EE5C40"/>
@@ -146,7 +146,7 @@
 
   <!-- Row 2 -->
   <text x="36" y="411" class="sans ink" font-size="12" font-weight="600">IAM 500-Rule Trie Refactor (Rule-499 Bug)</text>
-  <text x="36" y="425" class="mono muted" font-size="9.5">500 S3 prefixes · SAT witness + eval_concrete</text>
+  <text x="36" y="425" class="mono muted" font-size="9.5">500-rule trie refactor · SAT witness + eval_concrete</text>
   <rect x="360" y="401" width="53.2" height="18" fill="#5D92F5" rx="2"/>
   <line x1="398.1" y1="410" x2="448.6" y2="410" stroke="#E9E6DD" stroke-width="1.5"/>
   <polygon points="444.6,405 449.6,410 444.6,415 439.6,410" fill="#EE5C40"/>
@@ -169,7 +169,7 @@
   <text x="1084" y="500" text-anchor="end" class="mono ink" font-size="10.5">p50 115.68 · p95 240.33 ms</text>
 
   <!-- Baseline comparison note -->
-  <text x="36" y="563" class="mono muted" font-size="10">Baseline: naive duplicated str.in_re + bvand times out (&gt;3,000 ms at n=50; &gt;120,000 ms at n=500). Measured via scripts/bench.py (v0.1.0, x86_64 Linux).</text>
+  <text x="36" y="563" class="mono muted" font-size="10">Baseline: naive str.in_re + bvand stalls (&gt;3,000 ms at 50 rules; &gt;120,000 ms at 500 statements). Measured via scripts/bench.py (v0.1.0, x86_64 Linux).</text>
 
   <!-- Atlas Title Block Footer -->
   <line x1="36" y1="578" x2="1084" y2="578" stroke="#E9E6DD" stroke-opacity="0.18" stroke-width="1"/>

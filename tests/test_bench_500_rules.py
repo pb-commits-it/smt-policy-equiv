@@ -135,7 +135,52 @@ def test_svg_plates_use_crate_version_not_commit_sha_and_match_readme():
             )
 
 
-def _number_token_in_readme(readme_plain: str, token: str) -> bool:
+_PLATE_STOPWORDS = frozenset({
+    "the", "and", "for", "with", "not", "all", "per", "from", "into", "see", "via",
+    "only", "under", "after", "both", "each", "any", "are", "was", "has", "have",
+    "can", "may", "its", "our", "but", "use", "using", "non", "pre", "post", "sub",
+    "new", "old", "live", "raw", "full", "true", "false", "that", "this", "when",
+    "without", "behind", "across", "every", "single", "host", "method", "mode",
+    "light", "dark", "theme", "drawn", "project", "rev", "dwg", "dec", "crate",
+    "wire", "pass", "based", "count", "axis", "starts", "mean", "min", "max", "avg",
+    "distinct", "subtle", "total", "in", "on", "of", "to", "at", "by", "as", "or",
+})
+
+
+def _split_readme_units(readme: str) -> list[tuple[str, str]]:
+    plain = re.sub(r"[`*]", "", readme)
+    lines = plain.splitlines()
+    units: list[tuple[str, str]] = []
+    hdr = ""
+    i = 0
+    while i < len(lines):
+        line = lines[i].strip()
+        if not line:
+            hdr = ""
+            i += 1
+            continue
+        if line.startswith("|"):
+            if i + 1 < len(lines) and re.match(r"^\|[\s:\-|]+\|$", lines[i + 1].strip()):
+                hdr = line
+                units.append((line, ""))
+                i += 2
+                continue
+            if re.match(r"^\|[\s:\-|]+\|$", line):
+                i += 1
+                continue
+            units.append((line, hdr))
+            i += 1
+            continue
+        hdr = ""
+        for part in re.split(r"(?<![A-Z0-9])\.\s+(?=[A-Z0-9(\[])", line):
+            part = part.strip()
+            if part:
+                units.append((part, ""))
+        i += 1
+    return units
+
+
+def _find_number_spans(text: str, token: str) -> list[tuple[int, int]]:
     if "/" in token:
         left, right = (part.strip() for part in token.split("/", 1))
         pattern = (
@@ -153,7 +198,126 @@ def _number_token_in_readme(readme_plain: str, token: str) -> bool:
             + re.escape(token)
             + r"(?![0-9%])(?!\.\d)(?!,\d)"
         )
-    return re.search(pattern, readme_plain) is not None
+    return [(m.start(), m.end()) for m in re.finditer(pattern, text)]
+
+
+def _word_stem_in_text(kw: str, text: str) -> bool:
+    k = kw.lower()
+    if len(k) <= 4:
+        pat = rf"(?<![A-Za-z0-9]){re.escape(k)}(?:e?s)?(?![A-Za-z0-9])"
+        return re.search(pat, text, re.IGNORECASE) is not None
+    stem = k.rstrip("s")
+    if len(stem) >= 6:
+        stem = stem[:5]
+    pat = rf"(?<![A-Za-z0-9]){re.escape(stem)}[A-Za-z0-9_-]*"
+    return re.search(pat, text, re.IGNORECASE) is not None
+
+
+def _extract_unit_requirement(
+    clause: str, rel_start: int, rel_end: int, tok: str
+) -> tuple[str, re.Pattern[str]] | None:
+    before = clause[:rel_start]
+    after = clause[rel_end:]
+    if re.search(r"(?:^|[\s(>:×x-])/$", before) and "/" not in tok:
+        return (f"/{tok}", re.compile(rf"/{re.escape(tok)}(?![0-9])"))
+    if re.search(r"(?<![A-Za-z])exit\s+$", before, re.IGNORECASE):
+        return (f"exit {tok}", re.compile(rf"\bexit\s+{re.escape(tok)}\b", re.IGNORECASE))
+    if re.search(r"(?<![A-Za-z])n\s*=\s*$", before, re.IGNORECASE):
+        return (f"n={tok}", re.compile(rf"\bn\s*=\s*{re.escape(tok)}\b", re.IGNORECASE))
+    m_unit = re.match(
+        r"^\s*(KiB|MiB|GiB|ms(?![A-Za-z])|us(?![A-Za-z])|µs(?![A-Za-z])|"
+        r"B(?![A-Za-z-])|bytes?(?![A-Za-z-])|s(?![A-Za-z])|/s(?![A-Za-z])|"
+        r"-bit(?![A-Za-z])|k(?![A-Za-z])|M(?![A-Za-z]))",
+        after,
+    )
+    if m_unit:
+        u = m_unit.group(1)
+        if u in ("KiB", "MiB", "GiB"):
+            return (u, re.compile(rf"(?:\b|\d){re.escape(u)}\b", re.IGNORECASE))
+        if u == "ms":
+            return ("ms", re.compile(r"(?:\b|\d)ms\b", re.IGNORECASE))
+        if u in ("us", "µs"):
+            return ("us", re.compile(r"(?:\b|\d)(?:us|µs)\b", re.IGNORECASE))
+        if u in ("B", "byte", "bytes"):
+            return ("B/bytes", re.compile(r"(?:(?:\b|\d)B(?![A-Za-z-])|\bbytes?(?![A-Za-z-]))"))
+        if u in ("s", "/s"):
+            return ("s", re.compile(r"(?:(?:\b|\d)s\b|/s\b|\bsec)", re.IGNORECASE))
+        if u == "-bit":
+            return ("-bit", re.compile(r"(?:-bit\b|\bBitVec\b|\bbits?\b)", re.IGNORECASE))
+        if u == "k":
+            return ("k", re.compile(r"(?:\d+k\b|\d+,\d{3}\b)", re.IGNORECASE))
+        if u == "M":
+            return ("M", re.compile(r"\d+(?:\.\d+)?M\b"))
+    return None
+
+
+def _extract_clause_words(text: str) -> list[str]:
+    out: list[str] = []
+    for w in re.findall(r"[A-Za-z][A-Za-z0-9_-]{1,}", text):
+        lw = w.lower().strip("_-")
+        if lw in {"ms", "us", "s", "b", "k", "m", "n", "x", "v", "p"}:
+            continue
+        if len(lw) >= 2 and lw not in _PLATE_STOPWORDS:
+            out.append(lw)
+    return out
+
+
+def _is_non_quantity_identifier(line: str, start: int, end: int, tok: str) -> bool:
+    before = line[:start]
+    after = line[end:]
+    if line.strip() in {"1", "2", "3", "4"}:
+        return True
+    if before.strip() == "" and re.match(r"^(?:\.\s+|\)\s+|\s*/\s+)", after):
+        return True
+    if re.search(r"·\s*$", before) and re.match(r"^\)\s+", after):
+        return True
+    if (
+        re.search(r"(?:^|[^A-Za-z])(?:RE|UTF-|S|Z|x|CRC-|SHA-|SMT|v|p)$", before)
+        and tok in {"1", "2", "3", "8", "32", "50", "64", "86", "95", "99", "256"}
+        and "." not in tok
+    ):
+        return True
+    if before.endswith("x86_") and tok == "64":
+        return True
+    return False
+
+
+def _split_subclause(line: str, start: int, end: int) -> tuple[str, int, int]:
+    left = max((line.rfind(sep, 0, start) for sep in ("·", "|", ";")), default=-1)
+    right_cands = [idx for sep in ("·", "|", ";") if (idx := line.find(sep, end)) != -1]
+    right = min(right_cands) if right_cands else len(line)
+    sub = line[left + 1 : right]
+    lead_ws = len(sub) - len(sub.lstrip())
+    sub = sub.strip()
+    return sub, start - (left + 1) - lead_ws, end - (left + 1) - lead_ws
+
+
+def _number_matches_readme_context(
+    units: list[tuple[str, str]], line: str, start: int, end: int, tok: str
+) -> bool:
+    sub, rs, re_ = _split_subclause(line, start, end)
+    unit_req = _extract_unit_requirement(sub, rs, re_, tok)
+    right_words = _extract_clause_words(sub[re_:])[:2]
+    left_words = _extract_clause_words(sub[:rs])[-2:]
+    local_ctx = right_words + left_words
+    if not local_ctx and not (tok.isdigit() and int(tok) <= 9):
+        local_ctx = _extract_clause_words(line)
+    req_ctx = (
+        (right_words[:2] if right_words else left_words[-2:])
+        if (tok.isdigit() and int(tok) <= 9)
+        else local_ctx
+    )
+
+    for body, hdr in units:
+        for s_idx, e_idx in _find_number_spans(body, tok):
+            win = body[max(0, s_idx - 80) : min(len(body), e_idx + 80)]
+            scoped = f"{hdr} {win}" if hdr else win
+            if unit_req and not unit_req[1].search(scoped):
+                continue
+            if req_ctx and not any(_word_stem_in_text(k, scoped) for k in req_ctx):
+                continue
+            return True
+    return False
 
 
 def _parse_axis_tick_ms(label: str) -> float:
@@ -167,10 +331,10 @@ def _parse_axis_tick_ms(label: str) -> float:
 
 def test_architecture_plates_numbers_and_figures_match_readme():
     readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
-    readme_plain = re.sub(r"[`*]", "", readme)
+    readme_units = _split_readme_units(readme)
 
     plate_num_re = re.compile(
-        r"\d+(?:,\d{3})*\s*/\s*\d+(?:,\d{3})*|\d+\.\d+\.\d+|\d+(?:,\d{3})*(?:\.\d+)?%?"
+        r"\d+(?:,\d{3})*\s*/\s*\d+(?:,\d{3})*|\d+(?:\.\d+){2,3}|\d+(?:,\d{3})*(?:\.\d+)?%?"
     )
     svg_ns = "{http://www.w3.org/2000/svg}"
     plate_lines_by_file: dict[str, list[str]] = {}
@@ -210,8 +374,11 @@ def test_architecture_plates_numbers_and_figures_match_readme():
             ],
         ]
         for line in all_checked_nodes:
-            for tok in plate_num_re.findall(line):
-                if not _number_token_in_readme(readme_plain, tok):
+            for m in plate_num_re.finditer(line):
+                tok = m.group(0)
+                if _is_non_quantity_identifier(line, m.start(), m.end(), tok):
+                    continue
+                if not _number_matches_readme_context(readme_units, line, m.start(), m.end(), tok):
                     missing.append((rel_svg, tok, line))
 
         if axis_ticks:
@@ -225,12 +392,15 @@ def test_architecture_plates_numbers_and_figures_match_readme():
                     f"{rel_svg}: non-uniform axis ticks {axis_ticks}"
                 )
 
-    assert not missing, f"Plate numbers missing from README.md: {missing}"
+    assert not missing, f"Plate numbers missing unit/context match in README.md: {missing}"
     assert (
         plate_lines_by_file["assets/smt-pipeline.svg"]
         == plate_lines_by_file["assets/smt-pipeline-dark.svg"]
     )
-    assert not _number_token_in_readme(readme_plain, "987654")
+    # Negative self-checks: stray "0" or unstated numbers must NOT pass.
+    assert not _number_matches_readme_context(readme_units, "0 external network calls", 0, 1, "0")
+    assert not _number_matches_readme_context(readme_units, "0 widgets", 0, 1, "0")
+    assert not _number_matches_readme_context(readme_units, "987654 ms latency", 0, 6, "987654")
 
 
 def test_architecture_plates_embed_woff2_fonts_under_250kb():
