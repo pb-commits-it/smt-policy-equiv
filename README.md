@@ -100,7 +100,7 @@ All 6 fixtures under `tests/trophy_regressions/` are verified end-to-end in `tes
 
 ## Measured CPU Performance & Differential Fuzzing
 
-Recorded on `x86_64` Linux (Ubuntu 24.04, Z3 `5.4.1`, Rust `1.85.0` / release, Python `3.12.3`, CPU-only; GPU: not measured) via `scripts/bench.py` (`n = 21` warm iterations per case):
+Recorded on `x86_64` Linux (Ubuntu 24.04, `smt-policy-equiv` `v0.1.0`, Z3 `5.4.1`, Rust `1.85.0` / release, Python `3.12.3`, CPU-only; GPU: not measured) via `scripts/bench.py` (`n = 21` warm iterations per case):
 
 | Benchmark (`500` statements) | Verdict | Min | p50 | p95 | Max |
 |---|---|---:|---:|---:|---:|
