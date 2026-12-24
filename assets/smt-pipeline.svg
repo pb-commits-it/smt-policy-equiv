@@ -138,7 +138,7 @@
   <rect x="360" y="358" width="17.1" height="18" fill="#1F3FA8" rx="2"/>
   <line x1="374.7" y1="367" x2="382.7" y2="367" stroke="#1B1B22" stroke-width="1.5"/>
   <polygon points="381.2,362 386.2,367 381.2,372 376.2,367" fill="#D8432A"/>
-  <text x="1084" y="371" text-anchor="end" class="mono ink" font-size="10.5">p50  11.4 · p95  14.1 ms</text>
+  <text x="1084" y="371" text-anchor="end" class="mono ink" font-size="10.5">p50  11.40 · p95  14.11 ms</text>
 
   <!-- Row 2: IAM 500 Trie Bug (min=25.43, p50=35.45, p95=56.43, max=59.09) -->
   <text x="36" y="411" class="sans ink" font-size="12" font-weight="600">IAM 500-Rule Trie Refactor (Rule-499 Bug)</text>
@@ -146,7 +146,7 @@
   <rect x="360" y="401" width="53.2" height="18" fill="#1F3FA8" rx="2"/>
   <line x1="398.1" y1="410" x2="448.6" y2="410" stroke="#1B1B22" stroke-width="1.5"/>
   <polygon points="444.6,405 449.6,410 444.6,415 439.6,410" fill="#D8432A"/>
-  <text x="1084" y="414" text-anchor="end" class="mono ink" font-size="10.5">p50  35.5 · p95  56.4 ms</text>
+  <text x="1084" y="414" text-anchor="end" class="mono ink" font-size="10.5">p50  35.45 · p95  56.43 ms</text>
 
   <!-- Row 3: IAM+CIDR 500 Split Equiv (min=26.73, p50=29.56, p95=151.46, max=152.78) -->
   <text x="36" y="454" class="sans ink" font-size="12" font-weight="600">IAM + CIDR 500-Rule /24→2×/25 Split (Equiv)</text>
@@ -154,7 +154,7 @@
   <rect x="360" y="444" width="44.3" height="18" fill="#1F3FA8" rx="2"/>
   <line x1="400.1" y1="453" x2="589.2" y2="453" stroke="#1B1B22" stroke-width="1.5"/>
   <polygon points="587.2,448 592.2,453 587.2,458 582.2,453" fill="#D8432A"/>
-  <text x="1084" y="457" text-anchor="end" class="mono ink" font-size="10.5">p50  29.6 · p95 151.5 ms</text>
+  <text x="1084" y="457" text-anchor="end" class="mono ink" font-size="10.5">p50  29.56 · p95 151.46 ms</text>
 
   <!-- Row 4: IAM+CIDR 500 Split Bug (min=45.72, p50=115.68, p95=240.33, max=241.36) -->
   <text x="36" y="497" class="sans ink" font-size="12" font-weight="600">IAM + CIDR 500-Rule /24→2×/25 Split (Bug)</text>
@@ -162,13 +162,13 @@
   <rect x="360" y="487" width="173.5" height="18" fill="#1F3FA8" rx="2"/>
   <line x1="428.6" y1="496" x2="722.0" y2="496" stroke="#1B1B22" stroke-width="1.5"/>
   <polygon points="720.5,491 725.5,496 720.5,501 715.5,496" fill="#D8432A"/>
-  <text x="1084" y="500" text-anchor="end" class="mono ink" font-size="10.5">p50 115.7 · p95 240.3 ms</text>
+  <text x="1084" y="500" text-anchor="end" class="mono ink" font-size="10.5">p50 115.68 · p95 240.33 ms</text>
 
   <!-- Baseline comparison note -->
-  <text x="36" y="563" class="mono muted" font-size="10">Baseline: naive duplicated str.in_re + bvand times out (&gt;3,000 ms at n=50; &gt;120,000 ms at n=500). Measured via scripts/bench.py (commit a7cc370, x86_64 Linux).</text>
+  <text x="36" y="563" class="mono muted" font-size="10">Baseline: naive duplicated str.in_re + bvand times out (&gt;3,000 ms at n=50; &gt;120,000 ms at n=500). Measured via scripts/bench.py (v0.1.0, x86_64 Linux).</text>
 
   <!-- Atlas Title Block Footer -->
   <line x1="36" y1="578" x2="1084" y2="578" stroke="#1B1B22" stroke-opacity="0.22" stroke-width="1"/>
-  <text x="36" y="595" class="mono muted" font-size="9.5">PROJECT: SMT-POLICY-EQUIV · REV 0.1 · DEC 2026 · MIT LICENSE</text>
+  <text x="36" y="595" class="mono muted" font-size="9.5">PROJECT: SMT-POLICY-EQUIV · v0.1.0 · DEC 2026 · MIT LICENSE</text>
   <text x="1084" y="595" text-anchor="end" class="mono muted" font-size="9.5">DRAWN P.E.B.</text>
 </svg>

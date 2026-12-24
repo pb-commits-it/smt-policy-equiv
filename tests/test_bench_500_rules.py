@@ -1,11 +1,13 @@
 import json
 import math
 import pathlib
+import re
 import time
 
 import pytest
 import smt_policy_equiv as spe
 
+REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 TROPHY_DIR = pathlib.Path(__file__).parent / "trophy_regressions"
 
 TROPHY_CASES = [
@@ -98,3 +100,35 @@ def test_500_rule_iam_cidr_refactor_under_300ms_p95():
 
     assert _p95(eq_ms) < 300.0, f"500-rule equiv p95={_p95(eq_ms):.1f} ms >= 300 ms"
     assert _p95(bug_ms) < 300.0, f"500-rule bug p95={_p95(bug_ms):.1f} ms >= 300 ms"
+
+
+def test_svg_plates_use_crate_version_not_commit_sha_and_match_readme():
+    cargo_toml = (REPO_ROOT / "Cargo.toml").read_text(encoding="utf-8")
+    m_ver = re.search(r'(?m)^version\s*=\s*"([^"]+)"', cargo_toml)
+    assert m_ver is not None, "workspace version missing from Cargo.toml"
+    crate_ver = m_ver.group(1)
+
+    readme_lines = (REPO_ROOT / "README.md").read_text(encoding="utf-8").splitlines()
+    # README L107-110 (1-indexed) hold the 4 measured 500-rule rows.
+    bench_rows = [
+        line for line in readme_lines
+        if line.startswith("| IAM ") and "ms`" in line
+    ]
+    assert len(bench_rows) == 4, f"expected 4 README benchmark rows, got {len(bench_rows)}"
+    expected_numbers: list[tuple[str, str]] = []
+    for row in bench_rows:
+        ms_vals = re.findall(r"`(\d+\.\d+)\s+ms`", row)
+        assert len(ms_vals) == 4, f"expected min/p50/p95/max in row: {row}"
+        # p50 is index 1, p95 is index 2
+        expected_numbers.append((ms_vals[1], ms_vals[2]))
+
+    sha_re = re.compile(r"\bcommit\s+[0-9a-f]{7,40}\b", re.IGNORECASE)
+    for svg_name in ("assets/smt-pipeline.svg", "assets/smt-pipeline-dark.svg"):
+        svg_text = (REPO_ROOT / svg_name).read_text(encoding="utf-8")
+        assert sha_re.search(svg_text) is None, f"stale commit SHA found in {svg_name}"
+        assert f"v{crate_ver}" in svg_text, f"crate version v{crate_ver} missing from {svg_name}"
+        for p50, p95 in expected_numbers:
+            assert p50 in svg_text and p95 in svg_text, (
+                f"{svg_name} missing README numbers p50={p50}, p95={p95}"
+            )
+
