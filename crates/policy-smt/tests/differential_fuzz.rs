@@ -190,6 +190,12 @@ fn k8s_boundary_probes_counts_match_expected_constants() {
         })
         .collect();
     assert_eq!(distinct_np.len(), common::EXPECTED_K8S_NETPOL_PROBES);
+    assert!(
+        np_probes.iter().any(|p| !p
+            .context
+            .contains_key("k8s:peer_ns_label/kubernetes.io/metadata.name")),
+        "NetworkPolicy boundary probes must include label-less external non-pod peers"
+    );
 }
 
 fn cx_to_request(

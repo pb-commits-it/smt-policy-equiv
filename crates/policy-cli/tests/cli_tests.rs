@@ -405,4 +405,75 @@ fn cli_v02_diff_classify_shadowed_check_scp_and_check_k8s() {
         .output()
         .expect("run check-k8s mismatch");
     assert_eq!(out_k8s_mismatch.status.code(), Some(2));
+
+    // 5. NetworkPolicy namespaceSelector external-peer widening regressions via CLI
+    let np_eg_pods = write_tmp(
+        "k8s_np_eg_pods.json",
+        r#"{"apiVersion":"networking.k8s.io/v1","kind":"NetworkPolicy","metadata":{"name":"api","namespace":"prod"},"spec":{"podSelector":{"matchLabels":{"app":"api"}},"policyTypes":["Egress"],"egress":[{"to":[{"namespaceSelector":{}}]}]}}"#,
+    );
+    let np_eg_any = write_tmp(
+        "k8s_np_eg_any.json",
+        r#"{"apiVersion":"networking.k8s.io/v1","kind":"NetworkPolicy","metadata":{"name":"api","namespace":"prod"},"spec":{"podSelector":{"matchLabels":{"app":"api"}},"policyTypes":["Egress"],"egress":[{}]}}"#,
+    );
+    let out_eg_wide = Command::new(bin())
+        .args([
+            "check-k8s",
+            np_eg_pods.to_str().unwrap(),
+            np_eg_any.to_str().unwrap(),
+            "--format",
+            "json",
+        ])
+        .output()
+        .expect("run check-k8s egress external widening");
+    assert_eq!(out_eg_wide.status.code(), Some(1));
+    let j_eg: Value = serde_json::from_slice(&out_eg_wide.stdout).expect("egress json");
+    assert_eq!(j_eg["classification"], "widened");
+    assert!(j_eg["widened_witness"]["context"]
+        .get("k8s:peer_ns_label/kubernetes.io/metadata.name")
+        .is_none());
+
+    let np_in_pods_both = write_tmp(
+        "k8s_np_in_pods_both.json",
+        r#"{"apiVersion":"networking.k8s.io/v1","kind":"NetworkPolicy","metadata":{"name":"api","namespace":"prod"},"spec":{"podSelector":{"matchLabels":{"app":"api"}},"policyTypes":["Ingress"],"ingress":[{"from":[{"podSelector":{},"namespaceSelector":{}}]}]}}"#,
+    );
+    let np_in_any = write_tmp(
+        "k8s_np_in_any.json",
+        r#"{"apiVersion":"networking.k8s.io/v1","kind":"NetworkPolicy","metadata":{"name":"api","namespace":"prod"},"spec":{"podSelector":{"matchLabels":{"app":"api"}},"policyTypes":["Ingress"],"ingress":[{}]}}"#,
+    );
+    let out_in_wide = Command::new(bin())
+        .args([
+            "diff-classify",
+            "--dialect",
+            "k8s-netpol",
+            np_in_pods_both.to_str().unwrap(),
+            np_in_any.to_str().unwrap(),
+            "--format",
+            "json",
+        ])
+        .output()
+        .expect("run diff-classify ingress external widening");
+    assert_eq!(out_in_wide.status.code(), Some(1));
+    let j_in: Value = serde_json::from_slice(&out_in_wide.stdout).expect("ingress json");
+    assert_eq!(j_in["classification"], "widened");
+    assert!(j_in["widened_witness"]["context"]
+        .get("k8s:peer_ns_label/kubernetes.io/metadata.name")
+        .is_none());
+
+    let np_in_pod_only = write_tmp(
+        "k8s_np_in_pod_only.json",
+        r#"{"apiVersion":"networking.k8s.io/v1","kind":"NetworkPolicy","metadata":{"name":"api","namespace":"prod"},"spec":{"podSelector":{"matchLabels":{"app":"api"}},"policyTypes":["Ingress"],"ingress":[{"from":[{"podSelector":{}}]}]}}"#,
+    );
+    let out_ctrl = Command::new(bin())
+        .args([
+            "check-k8s",
+            np_in_pod_only.to_str().unwrap(),
+            np_in_any.to_str().unwrap(),
+            "--format",
+            "json",
+        ])
+        .output()
+        .expect("run check-k8s control widening");
+    assert_eq!(out_ctrl.status.code(), Some(1));
+    let j_ctrl: Value = serde_json::from_slice(&out_ctrl.stdout).expect("ctrl json");
+    assert_eq!(j_ctrl["classification"], "widened");
 }

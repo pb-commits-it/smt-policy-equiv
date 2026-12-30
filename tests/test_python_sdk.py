@@ -164,6 +164,30 @@ def test_python_v02_diff_classify_shadowed_scp_k8s_and_prover():
     })
     assert spe.check_k8s(np_old, np_eq)["classification"] == "equivalent"
 
+    np_eg_pods = json.dumps({
+        "apiVersion": "networking.k8s.io/v1",
+        "kind": "NetworkPolicy",
+        "metadata": {"name": "api", "namespace": "prod"},
+        "spec": {
+            "podSelector": {"matchLabels": {"app": "api"}},
+            "policyTypes": ["Egress"],
+            "egress": [{"to": [{"namespaceSelector": {}}]}],
+        },
+    })
+    np_eg_any = json.dumps({
+        "apiVersion": "networking.k8s.io/v1",
+        "kind": "NetworkPolicy",
+        "metadata": {"name": "api", "namespace": "prod"},
+        "spec": {
+            "podSelector": {"matchLabels": {"app": "api"}},
+            "policyTypes": ["Egress"],
+            "egress": [{}],
+        },
+    })
+    eg_delta = spe.check_k8s(np_eg_pods, np_eg_any)
+    assert eg_delta["classification"] == "widened"
+    assert "k8s:peer_ns_label/kubernetes.io/metadata.name" not in eg_delta["widened_witness"]["context"]
+
     # Warm PolicyProver exposes all v0.2 methods + audit_policy
     prover = spe.PolicyProver()
     assert prover.diff_classify(old_iam, wide_iam, dialect="iam")["classification"] == "widened"

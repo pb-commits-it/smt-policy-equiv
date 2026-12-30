@@ -408,6 +408,227 @@ fn k8s_netpol_defaulting_and_pod_selector_z3_regressions() {
 }
 
 #[test]
+fn k8s_netpol_namespace_selector_excludes_external_non_pod_peers() {
+    let mut solver = Z3Solver::new().unwrap();
+    const PEER_NS_KEY: &str = "k8s:peer_ns_label/kubernetes.io/metadata.name";
+
+    // Case 1 (egress): `to: [{namespaceSelector: {}}]` (in-cluster pods only) vs `egress: [{}]` (any endpoint incl. external) => Widened!
+    let eg_in_cluster = parse_k8s_netpol(
+        r#"{
+            "apiVersion": "networking.k8s.io/v1",
+            "kind": "NetworkPolicy",
+            "metadata": {"name": "api", "namespace": "prod"},
+            "spec": {
+                "podSelector": {"matchLabels": {"app": "api"}},
+                "policyTypes": ["Egress"],
+                "egress": [{"to": [{"namespaceSelector": {}}]}]
+            }
+        }"#,
+    )
+    .unwrap();
+    let eg_anywhere = parse_k8s_netpol(
+        r#"{
+            "apiVersion": "networking.k8s.io/v1",
+            "kind": "NetworkPolicy",
+            "metadata": {"name": "api", "namespace": "prod"},
+            "spec": {
+                "podSelector": {"matchLabels": {"app": "api"}},
+                "policyTypes": ["Egress"],
+                "egress": [{}]
+            }
+        }"#,
+    )
+    .unwrap();
+    let r_eg = solver.diff_classify(&eg_in_cluster, &eg_anywhere).unwrap();
+    assert_eq!(r_eg.classification, DeltaClassification::Widened);
+    assert_partition_invariant(&r_eg);
+    let w_eg = &r_eg.widened_witness.as_ref().unwrap().counterexample;
+    assert_eq!(
+        w_eg.context.get("k8s:direction"),
+        Some(&serde_json::json!("egress"))
+    );
+    assert!(
+        !w_eg.context.contains_key(PEER_NS_KEY),
+        "external egress witness must not carry peer namespace label: {:?}",
+        w_eg.context
+    );
+
+    // Case 2 (ingress): `from: [{podSelector: {}, namespaceSelector: {}}]` vs `ingress: [{}]` => Widened!
+    let in_all_pods_both = parse_k8s_netpol(
+        r#"{
+            "apiVersion": "networking.k8s.io/v1",
+            "kind": "NetworkPolicy",
+            "metadata": {"name": "api", "namespace": "prod"},
+            "spec": {
+                "podSelector": {"matchLabels": {"app": "api"}},
+                "policyTypes": ["Ingress"],
+                "ingress": [{"from": [{"podSelector": {}, "namespaceSelector": {}}]}]
+            }
+        }"#,
+    )
+    .unwrap();
+    let in_all_pods_ns = parse_k8s_netpol(
+        r#"{
+            "apiVersion": "networking.k8s.io/v1",
+            "kind": "NetworkPolicy",
+            "metadata": {"name": "api", "namespace": "prod"},
+            "spec": {
+                "podSelector": {"matchLabels": {"app": "api"}},
+                "policyTypes": ["Ingress"],
+                "ingress": [{"from": [{"namespaceSelector": {}}]}]
+            }
+        }"#,
+    )
+    .unwrap();
+    let in_same_ns_pods = parse_k8s_netpol(
+        r#"{
+            "apiVersion": "networking.k8s.io/v1",
+            "kind": "NetworkPolicy",
+            "metadata": {"name": "api", "namespace": "prod"},
+            "spec": {
+                "podSelector": {"matchLabels": {"app": "api"}},
+                "policyTypes": ["Ingress"],
+                "ingress": [{"from": [{"podSelector": {}}]}]
+            }
+        }"#,
+    )
+    .unwrap();
+    let in_anywhere = parse_k8s_netpol(
+        r#"{
+            "apiVersion": "networking.k8s.io/v1",
+            "kind": "NetworkPolicy",
+            "metadata": {"name": "api", "namespace": "prod"},
+            "spec": {
+                "podSelector": {"matchLabels": {"app": "api"}},
+                "policyTypes": ["Ingress"],
+                "ingress": [{}]
+            }
+        }"#,
+    )
+    .unwrap();
+
+    for (label, old_p) in [
+        ("podSelector+namespaceSelector empty", &in_all_pods_both),
+        ("namespaceSelector empty", &in_all_pods_ns),
+        ("podSelector empty (control)", &in_same_ns_pods),
+    ] {
+        let rep = solver.diff_classify(old_p, &in_anywhere).unwrap();
+        assert_eq!(
+            rep.classification,
+            DeltaClassification::Widened,
+            "{label} -> ingress:[{{}}] must be Widened"
+        );
+        assert_partition_invariant(&rep);
+        let w = &rep.widened_witness.as_ref().unwrap().counterexample;
+        assert_eq!(
+            w.context.get("k8s:direction"),
+            Some(&serde_json::json!("ingress"))
+        );
+        assert!(
+            !w.context.contains_key(PEER_NS_KEY),
+            "{label}: external ingress witness must not carry peer namespace label: {:?}",
+            w.context
+        );
+    }
+
+    // Both `{namespaceSelector: {}}` and `{podSelector: {}, namespaceSelector: {}}` are equivalent!
+    assert_eq!(
+        solver
+            .diff_classify(&in_all_pods_both, &in_all_pods_ns)
+            .unwrap()
+            .classification,
+        DeltaClassification::Equivalent
+    );
+
+    // Case 3: Purely negative `NotIn`-only and `DoesNotExist`-only `namespaceSelector` still exclude external endpoints!
+    let eg_notin = parse_k8s_netpol(
+        r#"{
+            "apiVersion": "networking.k8s.io/v1",
+            "kind": "NetworkPolicy",
+            "metadata": {"name": "api", "namespace": "prod"},
+            "spec": {
+                "podSelector": {"matchLabels": {"app": "api"}},
+                "policyTypes": ["Egress"],
+                "egress": [{
+                    "to": [{
+                        "namespaceSelector": {
+                            "matchExpressions": [
+                                {"key": "env", "operator": "NotIn", "values": ["restricted"]}
+                            ]
+                        }
+                    }]
+                }]
+            }
+        }"#,
+    )
+    .unwrap();
+    let r_notin_ext = solver.diff_classify(&eg_notin, &eg_anywhere).unwrap();
+    assert_eq!(r_notin_ext.classification, DeltaClassification::Widened);
+    assert_partition_invariant(&r_notin_ext);
+    assert!(
+        !r_notin_ext
+            .widened_witness
+            .as_ref()
+            .unwrap()
+            .counterexample
+            .context
+            .contains_key(PEER_NS_KEY),
+        "NotIn namespaceSelector -> egress:[{{}}] witness should be external"
+    );
+
+    let r_notin_in_cluster = solver.diff_classify(&eg_notin, &eg_in_cluster).unwrap();
+    assert_eq!(
+        r_notin_in_cluster.classification,
+        DeltaClassification::Widened
+    );
+    assert_partition_invariant(&r_notin_in_cluster);
+    let w_ic = &r_notin_in_cluster
+        .widened_witness
+        .as_ref()
+        .unwrap()
+        .counterexample;
+    assert!(w_ic.context.contains_key(PEER_NS_KEY));
+    assert_eq!(
+        w_ic.context.get("k8s:peer_ns_label/env"),
+        Some(&serde_json::json!("restricted"))
+    );
+
+    let in_does_not_exist = parse_k8s_netpol(
+        r#"{
+            "apiVersion": "networking.k8s.io/v1",
+            "kind": "NetworkPolicy",
+            "metadata": {"name": "api", "namespace": "prod"},
+            "spec": {
+                "podSelector": {"matchLabels": {"app": "api"}},
+                "policyTypes": ["Ingress"],
+                "ingress": [{
+                    "from": [{
+                        "namespaceSelector": {
+                            "matchExpressions": [
+                                {"key": "isolated", "operator": "DoesNotExist"}
+                            ]
+                        }
+                    }]
+                }]
+            }
+        }"#,
+    )
+    .unwrap();
+    let r_dne = solver
+        .diff_classify(&in_does_not_exist, &in_anywhere)
+        .unwrap();
+    assert_eq!(r_dne.classification, DeltaClassification::Widened);
+    assert_partition_invariant(&r_dne);
+    assert!(!r_dne
+        .widened_witness
+        .as_ref()
+        .unwrap()
+        .counterexample
+        .context
+        .contains_key(PEER_NS_KEY));
+}
+
+#[test]
 fn diff_classify_is_byte_identical_across_fresh_z3_solvers() {
     let root = repo_root();
     let t01_old = parse_policy(

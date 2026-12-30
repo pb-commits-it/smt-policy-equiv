@@ -102,6 +102,7 @@ def test_v02_trophies_07_08_09_detected_with_minimal_witnesses():
     assert ww09["old_decision"]["allowed"] is False
     assert ww09["new_decision"]["allowed"] is True
     assert ww09["dst_port"] == 5432 and ww09["proto"] == 6
+    assert "k8s:peer_ns_label/kubernetes.io/metadata.name" in ww09["context"]
 
 
 def _build_500_rule_iam_cidr_refactor(inject_bug: bool) -> tuple[str, str]:

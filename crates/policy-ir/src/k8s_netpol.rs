@@ -10,6 +10,9 @@
 //! - For `k8s:direction == "egress"`, `ConcreteRequest.source_ip` models the peer destination IP.
 //! - Same-namespace peers (`podSelector` without `namespaceSelector`) unify onto the immutable
 //!   `k8s:peer_ns_label/kubernetes.io/metadata.name == metadata.namespace` label.
+//! - All selector-based peers (`podSelector` and/or `namespaceSelector`) require
+//!   `k8s:peer_ns_label/kubernetes.io/metadata.name` to be present; a request without that key
+//!   models a cluster-external (non-pod) peer matched only by omitted/empty `from`/`to` or `ipBlock`.
 
 use std::collections::BTreeMap;
 use std::net::IpAddr;
@@ -476,12 +479,13 @@ fn lower_peers(
                 ]));
             }
             (None, Some(ns_sel)) => {
-                peer_exprs.push(lower_label_selector(Some(ns_sel), "k8s:peer_ns_label/")?);
+                let ns_expr = lower_label_selector(Some(ns_sel), "k8s:peer_ns_label/")?;
+                peer_exprs.push(require_peer_ns_present(ns_expr, None));
             }
             (Some(ps), Some(ns_sel)) => {
                 let ns_expr = lower_label_selector(Some(ns_sel), "k8s:peer_ns_label/")?;
                 let ps_expr = lower_label_selector(Some(ps), "k8s:peer_pod_label/")?;
-                peer_exprs.push(BoolExpr::and(vec![ns_expr, ps_expr]));
+                peer_exprs.push(require_peer_ns_present(ns_expr, Some(ps_expr)));
             }
             (None, None) => {
                 return Err(ParseError::InvalidSchema(format!(
@@ -491,6 +495,32 @@ fn lower_peers(
         }
     }
     Ok(BoolExpr::or(peer_exprs))
+}
+
+fn expr_requires_present(expr: &BoolExpr, target_key: &str) -> bool {
+    match expr {
+        BoolExpr::Atom(Atom::ContextPresent { key }) => key == target_key,
+        BoolExpr::And(items) => items
+            .iter()
+            .any(|item| expr_requires_present(item, target_key)),
+        _ => false,
+    }
+}
+
+/// Ensure a selector-based peer matches only in-cluster pods (carrying the immutable
+/// `kubernetes.io/metadata.name` namespace label) without duplicating `ContextPresent`.
+fn require_peer_ns_present(ns_expr: BoolExpr, ps_expr: Option<BoolExpr>) -> BoolExpr {
+    let mut clauses = Vec::with_capacity(3);
+    if !expr_requires_present(&ns_expr, PEER_NS_NAME_KEY) {
+        clauses.push(BoolExpr::Atom(Atom::ContextPresent {
+            key: PEER_NS_NAME_KEY.to_string(),
+        }));
+    }
+    clauses.push(ns_expr);
+    if let Some(ps) = ps_expr {
+        clauses.push(ps);
+    }
+    BoolExpr::and(clauses)
 }
 
 fn parse_cidr_with_family(raw: &str) -> Result<(IpFamily, CidrBlock), ParseError> {

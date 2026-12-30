@@ -576,10 +576,14 @@ fn raw_k8s_netpol_peers_match(
                     && raw_k8s_label_selector_matches(Some(ps_val), "k8s:peer_pod_label/", req)
             }
             (None, Some(nss_val)) => {
-                raw_k8s_label_selector_matches(Some(nss_val), "k8s:peer_ns_label/", req)
+                req.context
+                    .contains_key("k8s:peer_ns_label/kubernetes.io/metadata.name")
+                    && raw_k8s_label_selector_matches(Some(nss_val), "k8s:peer_ns_label/", req)
             }
             (Some(ps_val), Some(nss_val)) => {
-                raw_k8s_label_selector_matches(Some(nss_val), "k8s:peer_ns_label/", req)
+                req.context
+                    .contains_key("k8s:peer_ns_label/kubernetes.io/metadata.name")
+                    && raw_k8s_label_selector_matches(Some(nss_val), "k8s:peer_ns_label/", req)
                     && raw_k8s_label_selector_matches(Some(ps_val), "k8s:peer_pod_label/", req)
             }
             (None, None) => false,

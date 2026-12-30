@@ -529,6 +529,113 @@ fn k8s_netpol_policy_types_defaulting_and_same_namespace_label_unification() {
     let ir_imp = parse_k8s_netpol(np_implicit_ns).unwrap();
     let ir_exp = parse_k8s_netpol(np_explicit_ns).unwrap();
     assert_eq!(ir_imp.statements[1].expr, ir_exp.statements[1].expr);
+
+    // Selector-based peers (including empty or purely negative namespaceSelector) only match
+    // in-cluster pod peers carrying `kubernetes.io/metadata.name`, never cluster-external endpoints.
+    let np_ns_all_pods = r#"{
+        "apiVersion": "networking.k8s.io/v1",
+        "kind": "NetworkPolicy",
+        "metadata": {"name": "in-cluster-egress", "namespace": "prod"},
+        "spec": {
+            "podSelector": {"matchLabels": {"app": "api"}},
+            "policyTypes": ["Egress"],
+            "egress": [{"to": [{"namespaceSelector": {}}]}]
+        }
+    }"#;
+    let np_ns_and_pod_empty = r#"{
+        "apiVersion": "networking.k8s.io/v1",
+        "kind": "NetworkPolicy",
+        "metadata": {"name": "in-cluster-ingress", "namespace": "prod"},
+        "spec": {
+            "podSelector": {"matchLabels": {"app": "api"}},
+            "policyTypes": ["Ingress"],
+            "ingress": [{"from": [{"podSelector": {}, "namespaceSelector": {}}]}]
+        }
+    }"#;
+    let np_ns_notin_only = r#"{
+        "apiVersion": "networking.k8s.io/v1",
+        "kind": "NetworkPolicy",
+        "metadata": {"name": "notin-egress", "namespace": "prod"},
+        "spec": {
+            "podSelector": {"matchLabels": {"app": "api"}},
+            "policyTypes": ["Egress"],
+            "egress": [{
+                "to": [{
+                    "namespaceSelector": {
+                        "matchExpressions": [
+                            {"key": "env", "operator": "NotIn", "values": ["restricted"]}
+                        ]
+                    }
+                }]
+            }]
+        }
+    }"#;
+
+    let ir_ns_eg = parse_k8s_netpol(np_ns_all_pods).unwrap();
+    let ir_ns_in = parse_k8s_netpol(np_ns_and_pod_empty).unwrap();
+    let ir_ns_notin = parse_k8s_netpol(np_ns_notin_only).unwrap();
+
+    let ext_eg = netpol_req(
+        Some("egress"),
+        Some("prod"),
+        &[("app", "api")],
+        &[],
+        &[],
+        Some(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 10))),
+        443,
+        6,
+    );
+    let pod_eg = netpol_req(
+        Some("egress"),
+        Some("prod"),
+        &[("app", "api")],
+        &[],
+        &[("kubernetes.io/metadata.name", "payments")],
+        None,
+        443,
+        6,
+    );
+    let ext_in = netpol_req(
+        Some("ingress"),
+        Some("prod"),
+        &[("app", "api")],
+        &[],
+        &[],
+        Some(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 10))),
+        443,
+        6,
+    );
+    let pod_in = netpol_req(
+        Some("ingress"),
+        Some("prod"),
+        &[("app", "api")],
+        &[],
+        &[("kubernetes.io/metadata.name", "frontend")],
+        None,
+        443,
+        6,
+    );
+
+    assert!(!eval_concrete(&ir_ns_eg, &ext_eg).allowed);
+    assert!(eval_concrete(&ir_ns_eg, &pod_eg).allowed);
+    assert!(!ref_oracles::ref_eval_k8s_netpol(np_ns_all_pods, &ext_eg));
+    assert!(ref_oracles::ref_eval_k8s_netpol(np_ns_all_pods, &pod_eg));
+
+    assert!(!eval_concrete(&ir_ns_in, &ext_in).allowed);
+    assert!(eval_concrete(&ir_ns_in, &pod_in).allowed);
+    assert!(!ref_oracles::ref_eval_k8s_netpol(
+        np_ns_and_pod_empty,
+        &ext_in
+    ));
+    assert!(ref_oracles::ref_eval_k8s_netpol(
+        np_ns_and_pod_empty,
+        &pod_in
+    ));
+
+    assert!(!eval_concrete(&ir_ns_notin, &ext_eg).allowed);
+    assert!(eval_concrete(&ir_ns_notin, &pod_eg).allowed);
+    assert!(!ref_oracles::ref_eval_k8s_netpol(np_ns_notin_only, &ext_eg));
+    assert!(ref_oracles::ref_eval_k8s_netpol(np_ns_notin_only, &pod_eg));
 }
 
 #[test]
@@ -689,6 +796,10 @@ fn raw_k8s_oracles_agree_with_ir_across_comprehensive_grids() {
             &[("kubernetes.io/metadata.name", "dev")],
         ),
         (&[], &[("env", "prod")]),
+        (
+            &[],
+            &[("kubernetes.io/metadata.name", "payments"), ("env", "prod")],
+        ),
     ];
     let ips = [
         None,

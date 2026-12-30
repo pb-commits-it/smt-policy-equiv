@@ -130,8 +130,8 @@ fi
 if command -v uv >/dev/null 2>&1 && command -v uvx >/dev/null 2>&1; then
   audit_tmp="$(mktemp -d)"
   TMP_DIRS+=("${audit_tmp}")
-  uv pip compile --quiet --no-header --no-annotate -o "${audit_tmp}/audit-reqs.txt" "${ROOT}/requirements-dev.txt"
-  uvx --from pip-audit==2.10.1 pip-audit --progress-spinner off --disable-pip --no-deps -r "${audit_tmp}/audit-reqs.txt" --strict
+  uv pip compile --quiet --no-header --no-annotate --python-version 3.12 -o "${audit_tmp}/audit-reqs.txt" "${ROOT}/requirements-dev.txt"
+  uvx --python 3.12 --from pip-audit==2.10.1 pip-audit --progress-spinner off --disable-pip --no-deps -r "${audit_tmp}/audit-reqs.txt" --strict
 else
   audit_tmp="$(mktemp -d)"
   TMP_DIRS+=("${audit_tmp}")

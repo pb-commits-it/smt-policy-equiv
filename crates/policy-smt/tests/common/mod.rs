@@ -580,11 +580,12 @@ pub fn arb_k8s_netpol_raw() -> impl Strategy<Value = String> {
         _ => serde_json::json!({"matchExpressions": [{"key": "quarantine", "operator": "DoesNotExist"}]}),
     });
 
-    let ns_sel = (0u8..4u8).prop_map(|kind| match kind {
+    let ns_sel = (0u8..5u8).prop_map(|kind| match kind {
         0 => serde_json::json!({}),
         1 => serde_json::json!({"matchLabels": {"kubernetes.io/metadata.name": "prod"}}),
         2 => serde_json::json!({"matchLabels": {"env": "prod"}}),
-        _ => serde_json::json!({"matchExpressions": [{"key": "env", "operator": "Exists"}]}),
+        3 => serde_json::json!({"matchExpressions": [{"key": "env", "operator": "Exists"}]}),
+        _ => serde_json::json!({"matchExpressions": [{"key": "env", "operator": "NotIn", "values": ["blocked"]}]}),
     });
 
     let peer = (0u8..7u8, label_sel.clone(), ns_sel).prop_map(|(kind, ps, nss)| match kind {
