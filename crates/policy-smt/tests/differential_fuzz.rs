@@ -1,5 +1,7 @@
 mod common;
 
+use std::collections::BTreeSet;
+
 use policy_ir::{eval_concrete, PolicyIr};
 use policy_smt::solver::{check_subsumes, diff_policies};
 use policy_smt::{DiffVerdict, SubsumesVerdict};
@@ -124,4 +126,20 @@ fn differential_fuzz_subsumes_and_top_level_api_2000() {
     .unwrap();
     assert_eq!(diff_policies(&p, &p).unwrap(), DiffVerdict::Equivalent);
     assert_eq!(check_subsumes(&p, &p).unwrap(), SubsumesVerdict::Subsumes);
+}
+
+#[test]
+fn boundary_probes_count_matches_expected_constant() {
+    let probes = common::boundary_probes();
+    assert_eq!(common::EXPECTED_BOUNDARY_PROBES, 144);
+    assert_eq!(probes.len(), common::EXPECTED_BOUNDARY_PROBES);
+    let distinct_triples: BTreeSet<_> = probes
+        .iter()
+        .map(|p| (p.resource.as_str(), p.action.as_str(), p.source_ip))
+        .collect();
+    assert_eq!(
+        distinct_triples.len(),
+        common::EXPECTED_BOUNDARY_PROBES,
+        "boundary probes must be pairwise distinct on (resource, action, source_ip)"
+    );
 }

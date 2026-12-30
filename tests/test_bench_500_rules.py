@@ -1,4 +1,6 @@
+import ast
 import base64
+import importlib.util
 import json
 import math
 import pathlib
@@ -11,6 +13,28 @@ import smt_policy_equiv as spe
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 TROPHY_DIR = pathlib.Path(__file__).parent / "trophy_regressions"
+
+
+def _load_bench_module():
+    spec = importlib.util.spec_from_file_location("smt_policy_equiv_bench", REPO_ROOT / "scripts/bench.py")
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _bench_py_benchmark_keys() -> list[str]:
+    tree = ast.parse((REPO_ROOT / "scripts/bench.py").read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Dict):
+            for k, v in zip(node.keys, node.values):
+                if isinstance(k, ast.Constant) and k.value == "benchmarks" and isinstance(v, ast.Dict):
+                    return [
+                        bk.value
+                        for bk in v.keys
+                        if isinstance(bk, ast.Constant) and isinstance(bk.value, str)
+                    ]
+    raise AssertionError("could not locate 'benchmarks' dict literal in scripts/bench.py")
 
 TROPHY_CASES = [
     ("01_iam_not_resource_bucket_root", "iam"),
@@ -104,19 +128,135 @@ def test_500_rule_iam_cidr_refactor_under_300ms_p95():
     assert _p95(bug_ms) < 300.0, f"500-rule bug p95={_p95(bug_ms):.1f} ms >= 300 ms"
 
 
+def test_iam_500_trie_refactor_is_structurally_distinct_and_proves_equivalence():
+    bench = _load_bench_module()
+    old_s, new_s = bench.build_iam_trie_500(False)
+    assert old_s != new_s, "build_iam_trie_500(False) must not compare byte-identical JSON"
+
+    old_doc = json.loads(old_s)
+    new_doc = json.loads(new_s)
+    assert old_doc != new_doc
+    assert len(old_doc["Statement"]) == 500
+    assert len(new_doc["Statement"]) != len(old_doc["Statement"])
+
+    smt2 = spe.emit_smtlib2(old_s, new_s, dialect="iam")
+    m_old = re.search(r"(?m)^\(define-fun auth_old \(\) Bool (.+)\)$", smt2)
+    m_new = re.search(r"(?m)^\(define-fun auth_new \(\) Bool (.+)\)$", smt2)
+    assert m_old is not None and m_new is not None, "emit_smtlib2 missing auth_old/auth_new definitions"
+    assert m_old.group(1) != m_new.group(1), "lowered SMT auth_old and auth_new must be structurally distinct"
+
+    prover = spe.PolicyProver()
+    assert prover.diff_policies(old_s, new_s, dialect="iam") == {"status": "equivalent"}
+
+    old_b, new_b = bench.build_iam_trie_500(True)
+    v_bug = prover.diff_policies(old_b, new_b, dialect="iam")
+    assert v_bug["status"] == "non_equivalent"
+    assert v_bug["escalation"] is not None
+    assert v_bug["regression"] is None
+    esc_res = v_bug["escalation"]["resource"]
+    assert esc_res.startswith("arn:aws:s3:::data-lake-ap-northeast-1-b099")
+    assert not esc_res.startswith("arn:aws:s3:::data-lake-ap-northeast-1-b099/")
+
+    eq_ms: list[float] = []
+    bug_ms: list[float] = []
+    for _ in range(21):
+        t0 = time.perf_counter()
+        assert prover.diff_policies(old_s, new_s, dialect="iam") == {"status": "equivalent"}
+        eq_ms.append((time.perf_counter() - t0) * 1000.0)
+
+        t1 = time.perf_counter()
+        vb = prover.diff_policies(old_b, new_b, dialect="iam")
+        bug_ms.append((time.perf_counter() - t1) * 1000.0)
+        assert vb["status"] == "non_equivalent"
+        assert vb["escalation"] is not None
+        assert vb["regression"] is None
+
+    assert _p95(eq_ms) < 300.0, f"500-rule IAM trie equiv p95={_p95(eq_ms):.1f} ms >= 300 ms"
+    assert _p95(bug_ms) < 300.0, f"500-rule IAM trie bug p95={_p95(bug_ms):.1f} ms >= 300 ms"
+
+
+def test_naive_baseline_emitter_exists_and_is_semantically_faithful():
+    bench = _load_bench_module()
+    z3_bin = bench.resolve_z3_bin()
+
+    old_eq, new_eq = bench.build_iam_cidr_split(2, inject_bug=False)
+    smt_eq = bench.emit_naive_iam_cidr_smtlib2(old_eq, new_eq)
+    assert "(str.in_re resource" in smt_eq
+    assert "bvand" in smt_eq
+
+    res_eq = bench.run_naive_baseline(z3_bin, n_pairs=2, timeout_s=10.0, inject_bug=False)
+    assert res_eq["rules"] == 4
+    assert res_eq["status"] == "unsat", f"expected unsat on equivalent n_pairs=2 baseline, got {res_eq}"
+
+    res_bug = bench.run_naive_baseline(z3_bin, n_pairs=2, timeout_s=10.0, inject_bug=True)
+    assert res_bug["rules"] == 4
+    assert res_bug["status"] == "sat", f"expected sat on buggy n_pairs=2 baseline, got {res_bug}"
+
+
+def test_500_rule_cidr_first_match_refactor_equivalence_and_bug():
+    bench = _load_bench_module()
+    old_eq, new_eq = bench.build_cidr_acl_500(False)
+    old_bug, new_bug = bench.build_cidr_acl_500(True)
+    assert old_eq != new_eq
+
+    prover = spe.PolicyProver()
+    assert prover.diff_policies(old_eq, new_eq, dialect="cidr") == {"status": "equivalent"}
+
+    v_bug = prover.diff_policies(old_bug, new_bug, dialect="cidr")
+    assert v_bug["status"] == "non_equivalent"
+    assert v_bug["escalation"] is not None
+    assert v_bug["regression"] is None
+    esc = v_bug["escalation"]
+    assert esc["proto"] == 6
+    assert 444 <= esc["dst_port"] <= 8443
+
+    eq_ms: list[float] = []
+    bug_ms: list[float] = []
+    for _ in range(21):
+        t0 = time.perf_counter()
+        assert prover.diff_policies(old_eq, new_eq, dialect="cidr") == {"status": "equivalent"}
+        eq_ms.append((time.perf_counter() - t0) * 1000.0)
+
+        t1 = time.perf_counter()
+        vb = prover.diff_policies(old_bug, new_bug, dialect="cidr")
+        bug_ms.append((time.perf_counter() - t1) * 1000.0)
+        assert vb["status"] == "non_equivalent"
+        assert vb["escalation"] is not None
+        assert vb["regression"] is None
+
+    assert _p95(eq_ms) < 300.0, f"500-rule CIDR equiv p95={_p95(eq_ms):.1f} ms >= 300 ms"
+    assert _p95(bug_ms) < 300.0, f"500-rule CIDR bug p95={_p95(bug_ms):.1f} ms >= 300 ms"
+
+
+def test_readme_reports_all_bench_py_cases():
+    bench_keys = _bench_py_benchmark_keys()
+    assert len(bench_keys) == 6, f"expected 6 benchmark keys in scripts/bench.py, got {bench_keys}"
+
+    readme_lines = (REPO_ROOT / "README.md").read_text(encoding="utf-8").splitlines()
+    bench_rows = [
+        line for line in readme_lines
+        if line.startswith(("| IAM ", "| CIDR ")) and "ms`" in line
+    ]
+    assert len(bench_rows) == len(bench_keys), (
+        f"README.md reports {len(bench_rows)} benchmark rows, but scripts/bench.py defines {len(bench_keys)} cases"
+    )
+
+
 def test_svg_plates_use_crate_version_not_commit_sha_and_match_readme():
     cargo_toml = (REPO_ROOT / "Cargo.toml").read_text(encoding="utf-8")
     m_ver = re.search(r'(?m)^version\s*=\s*"([^"]+)"', cargo_toml)
     assert m_ver is not None, "workspace version missing from Cargo.toml"
     crate_ver = m_ver.group(1)
 
+    bench_keys = _bench_py_benchmark_keys()
     readme_lines = (REPO_ROOT / "README.md").read_text(encoding="utf-8").splitlines()
-    # README L107-110 (1-indexed) hold the 4 measured 500-rule rows.
     bench_rows = [
         line for line in readme_lines
-        if line.startswith("| IAM ") and "ms`" in line
+        if line.startswith(("| IAM ", "| CIDR ")) and "ms`" in line
     ]
-    assert len(bench_rows) == 4, f"expected 4 README benchmark rows, got {len(bench_rows)}"
+    assert len(bench_rows) == len(bench_keys) == 6, (
+        f"expected 6 README benchmark rows matching scripts/bench.py, got {len(bench_rows)}"
+    )
     expected_numbers: list[tuple[str, str]] = []
     for row in bench_rows:
         ms_vals = re.findall(r"`(\d+\.\d+)\s+ms`", row)

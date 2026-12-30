@@ -2,7 +2,7 @@
 
 Decidable SMT-LIB 2.6 compiler and equivalence prover (`policy-prove` CLI + `smt_policy_equiv` Python SDK) for **AWS IAM JSON**, **Envoy v3 HTTP RBAC**, and **stateless IPv4/IPv6 CIDR firewall rulesets**.
 
-Lowers multi-dialect access policies into quantifier-free 128-bit bitvectors (`QF_BV`) and regular-language string constraints (`QF_SLIA` `RegLan`), proves `Auth(P_new, r) XOR Auth(P_old, r)` under `300 ms` p95 on 500-rule refactors, and round-trip checks every `SAT` witness through an independent, zero-SMT Rust evaluator (`eval_concrete`) before emitting a counterexample.
+Lowers multi-dialect access policies into quantifier-free 128-bit bitvectors (`QF_BV`) and regular-language string constraints (`QF_SLIA` `RegLan`), proves `Auth(P_new, r) XOR Auth(P_old, r)` under `300 ms` p95 on 500-rule refactors (release build, warm solver), and round-trip checks every `SAT` witness through an independent, zero-SMT Rust evaluator (`eval_concrete`) before emitting a counterexample.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/smt-pipeline-dark.svg">
@@ -30,7 +30,7 @@ Unit tests check requests an author remembered to write. Subtle privilege escala
   Linear-size nested `(ite match(r_0) eff_0 (ite match(r_1) eff_1 ... default))`, preserving exact rule order.
 - **IPv4/IPv6 Canonicalization:** IPv4 `a.b.c.d/p` embeds at `::ffff:0:0/96` as `(_ BitVec 128)` with prefix length `96 + p`. Non-nibble masks split at 4-bit boundaries so `/24` parents and `/25../27` subnets share bitvector atoms via CSE.
 - **Case-Folding Soundness:** IAM `Action`/`NotAction` globs and `*IgnoreCase` matchers compile to explicit ASCII case-insensitive `(re.union (str.to_re "a") (str.to_re "A"))` regular languages, matching `eval_concrete` character-for-character.
-- **Two-Level Lazy CEGAR + Unified `RegLan` Oracle:** Naive duplicated `str.in_re` atoms stall Z3 (`>3,000 ms` at 50 rules, `>120 s` at 500 rules). `policy-smt` coalesces shared prefixes into compressed `PrefixTrie` `re.union` terms, solves propositional/`QF_BV` abstractions first over a persistent warm `z3 -smt2 -in` pipe (zero C++ FFI), and checks only minimal-implicant active string constraints via unified `(re.inter domain pos... (re.comp (re.union neg...)))`.
+- **Two-Level Lazy CEGAR + Unified `RegLan` Oracle:** Unfactored monolithic `str.in_re` + `bvand` encodings take `50.13 ms` at `50` statements and `2,362.57 ms` at `500` statements (`scripts/bench.py --include-baseline`), ~90× slower than `policy-smt`'s `26.18 ms` p95 on the same 500-statement IAM+CIDR refactor. `policy-smt` coalesces shared prefixes into compressed `PrefixTrie` `re.union` terms, solves propositional/`QF_BV` abstractions first over a persistent warm `z3 -smt2 -in` pipe (zero C++ FFI), and checks only minimal-implicant active string constraints via unified `(re.inter domain pos... (re.comp (re.union neg...)))`.
 - **Mandatory Soundness Self-Check:** Every `SAT` model from Z3 is evaluated by `policy_ir::eval::eval_concrete`. Any disagreement between Z3 and the concrete Rust interpreter halts with `InternalSoundnessError` (`exit 3`).
 - **Fail-Closed Parsing (`exit 2`) & Typed Context Contract:** Unsupported IAM operators (`DateGreaterThan`, `ForAllValues:*`), IAM policy variables (`${...}` in values or condition keys), Envoy `safe_regex`, unknown schema fields, Unicode scalars above SMT-LIB 2.6's `U+2FFFF` string alphabet ceiling, conflicting context key types across compared policies, and inputs exceeding safety bounds (`16 MiB`, `4,096` statements, `64` nesting depth, `64` wildcards per glob) are rejected explicitly rather than approximated. Each context key holds a single inferred sort (`String`, `Int` bounded to signed 64-bit `i64`, `Bool`, or `Ip`), and `Z3Solver` enforces a hard wall-clock deadline (`--timeout-ms` / `PolicyProver(timeout_ms=...)`).
 - **Modeled Dialect Scope:** `ArnLike`/`ArnEquals` compile as case-sensitive globs; Envoy `url_path` and `:path` share the request `resource` field; AWS account-ID principals are matched as literal strings (not implicitly aliased to `arn:aws:iam::<id>:root`).
@@ -100,17 +100,19 @@ All 6 fixtures under `tests/trophy_regressions/` are verified end-to-end in `tes
 
 ## Measured CPU Performance & Differential Fuzzing
 
-Recorded on `x86_64` Linux (Ubuntu 24.04, `smt-policy-equiv` `v0.1.0`, Z3 `5.4.1`, Rust `1.85.0` / release, Python `3.12.3`, CPU-only; GPU: not measured) via `scripts/bench.py` (`n = 21` warm iterations per case):
+Recorded on Linux `x86_64` (`smt-policy-equiv` `v0.1.0`, Z3 `5.4.1`, Rust `1.100.1` / release, MSRV `1.85.0` verified, Python `3.12.12`, CPU-only; GPU: not measured) via `scripts/bench.py --include-baseline` (`n = 21` warm iterations per case; single-shot Z3 invocation for the naive baseline):
 
 | Benchmark (`500` statements) | Verdict | Min | p50 | p95 | Max |
 |---|---|---:|---:|---:|---:|
-| IAM 500-rule trie refactor | `equivalent` | `9.82 ms` | `11.40 ms` | **`14.11 ms`** | `15.12 ms` |
-| IAM 500-rule trie refactor (rule-499 leak) | `non_equivalent` | `25.43 ms` | `35.45 ms` | **`56.43 ms`** | `59.09 ms` |
-| IAM + CIDR 500-rule `/24 → 2×/25` split | `equivalent` | `26.73 ms` | `29.56 ms` | **`151.46 ms`** | `152.78 ms` |
-| IAM + CIDR 500-rule `/24 → 2×/25` split (bug) | `non_equivalent` | `45.72 ms` | `115.68 ms` | **`240.33 ms`** | `241.36 ms` |
-| Naive unfactored `str.in_re` + `bvand` baseline | timeout | `>120,000 ms` | — | — | — |
+| IAM 500-rule trie refactor (500 → 5 regional) | `equivalent` | `30.12 ms` | `42.57 ms` | **`52.24 ms`** | `56.88 ms` |
+| IAM 500-rule trie refactor (500 → 5 regional, rule-499 leak) | `non_equivalent` | `30.15 ms` | `40.07 ms` | **`47.36 ms`** | `48.05 ms` |
+| IAM + CIDR 500-rule `/24 → 2×/25` split | `equivalent` | `19.48 ms` | `23.79 ms` | **`26.18 ms`** | `26.37 ms` |
+| IAM + CIDR 500-rule `/24 → 2×/25` split (bug) | `non_equivalent` | `27.12 ms` | `34.39 ms` | **`40.49 ms`** | `44.58 ms` |
+| CIDR 500-rule first-match `/24 → 2×/25` split | `equivalent` | `25.45 ms` | `32.92 ms` | **`37.67 ms`** | `39.29 ms` |
+| CIDR 500-rule first-match `/24 → 2×/25` split (bug) | `non_equivalent` | `56.71 ms` | `70.26 ms` | **`85.74 ms`** | `94.84 ms` |
+| Naive unfactored `str.in_re` + `bvand` baseline (`500` statements, single-shot) | `unsat` | `2,362.57 ms` | — | — | — |
 
-- **Differential fuzzing (`crates/policy-smt/tests/differential_fuzz.rs`):** `10,000` `proptest`-generated random policy pairs (`2,000` IAM basic, `2,000` IAM conditions, `2,000` Envoy RBAC, `2,000` CIDR ACL, `2,000` diff + subsumes) checked across `256` concrete boundary probes per `Equivalent` verdict and `eval_concrete` round-trip per `NonEquivalent` witness — **`0` false counterexamples, `0` unsound equivalences** (`31.8 s` total).
+- **Differential fuzzing (`crates/policy-smt/tests/differential_fuzz.rs`):** `10,000` `proptest`-generated random policy pairs (`2,000` IAM basic, `2,000` IAM conditions, `2,000` Envoy RBAC, `2,000` CIDR ACL, `2,000` diff + subsumes) checked across `144` concrete boundary probes per `Equivalent` verdict and `eval_concrete` round-trip per `NonEquivalent` witness — **`0` false counterexamples, `0` unsound equivalences** (`46.6 s` total).
 
 ## Verification
 
@@ -118,14 +120,16 @@ Recorded on `x86_64` Linux (Ubuntu 24.04, `smt-policy-equiv` `v0.1.0`, Z3 `5.4.1
 ./scripts/verify.sh && ./scripts/security.sh
 ```
 
-- `./scripts/verify.sh` runs `cargo fmt --check`, `cargo clippy -D warnings` (MSRV `1.85.0` and default toolchain), `cargo test --workspace --locked --release` (including the 10,000-pair differential fuzzer and soundness regressions), and builds + tests the PyO3 Python SDK via `maturin` and `pytest`.
+- `./scripts/verify.sh` runs `cargo fmt --check`, `cargo clippy -D warnings` (MSRV `1.85.0` and default toolchain), `cargo test --workspace --locked --release` (including the 10,000-pair differential fuzzer and soundness regressions), and builds + tests the PyO3 Python SDK via `maturin` and `pytest`. It fails non-zero by default if `z3`, MSRV `1.85.0`, or Python `maturin`/`pytest` are missing; pass `--allow-partial` to run available non-Z3/partial checks (prints `PARTIAL CHECKS PASSED`).
 - `./scripts/security.sh` installs SHA-256-pinned scanners and runs `gitleaks dir`, `gitleaks git`, `cargo-audit`, and `pip-audit -r requirements-dev.txt --strict`.
 
 ```bash
-# Reproduce the 500-rule CPU latency benchmark
+# Reproduce the 500-rule CPU latency benchmark (pass --include-baseline for the unfactored comparator)
 python3 scripts/bench.py
 ```
 
 ## License
 
 MIT License — Copyright (c) 2026 Paul E. Bergeron. See [LICENSE](LICENSE).
+
+Bundled WOFF2 font binaries embedded in `assets/smt-pipeline.svg` and `assets/smt-pipeline-dark.svg` are licensed under their respective upstream font licenses; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

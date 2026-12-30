@@ -298,6 +298,8 @@ pub fn arb_cidr_policy() -> impl Strategy<Value = PolicyIr> {
         })
 }
 
+pub const EXPECTED_BOUNDARY_PROBES: usize = 144;
+
 pub fn boundary_probes() -> Vec<ConcreteRequest> {
     let ips = [
         None,
@@ -323,7 +325,7 @@ pub fn boundary_probes() -> Vec<ConcreteRequest> {
     ];
     let ports = [80u16, 443, 8000, 8081];
     let envs = [None, Some("prod-1"), Some("dev-2"), Some("stage1")];
-    let mut out = Vec::with_capacity(256);
+    let mut out = Vec::with_capacity(EXPECTED_BOUNDARY_PROBES);
     for (idx, &res) in resources.iter().enumerate() {
         for &act in &actions {
             for &ip in &ips {
@@ -347,11 +349,13 @@ pub fn boundary_probes() -> Vec<ConcreteRequest> {
                     proto: if out.len() % 2 == 0 { 6 } else { 17 },
                     context: ctx,
                 });
-                if out.len() >= 256 {
-                    return out;
-                }
             }
         }
     }
+    assert_eq!(
+        out.len(),
+        EXPECTED_BOUNDARY_PROBES,
+        "boundary_probes count drifted"
+    );
     out
 }
