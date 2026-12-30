@@ -14,6 +14,10 @@ pub enum Dialect {
     Cidr,
     #[serde(rename = "scp")]
     AwsScp,
+    #[serde(rename = "k8s-rbac")]
+    K8sRbac,
+    #[serde(rename = "k8s-netpol")]
+    K8sNetworkPolicy,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

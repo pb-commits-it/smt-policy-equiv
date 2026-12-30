@@ -1,0 +1,45 @@
+{
+  "apiVersion": "networking.k8s.io/v1",
+  "kind": "NetworkPolicy",
+  "metadata": {
+    "name": "api-ingress-cidr",
+    "namespace": "prod",
+    "uid": "6e7b8f92-1c43-4d2e-9a10-000000000004",
+    "resourceVersion": "55102",
+    "generation": 1,
+    "creationTimestamp": "2026-12-04T09:00:00Z",
+    "managedFields": [
+      {
+        "manager": "argocd-controller",
+        "operation": "Apply"
+      }
+    ]
+  },
+  "spec": {
+    "podSelector": {
+      "matchLabels": {
+        "app": "payments-api"
+      }
+    },
+    "policyTypes": ["Ingress"],
+    "ingress": [
+      {
+        "from": [
+          {
+            "ipBlock": {
+              "cidr": "192.0.2.0/24",
+              "except": ["192.0.2.128/25"]
+            }
+          }
+        ],
+        "ports": [
+          {
+            "protocol": "TCP",
+            "port": 8443
+          }
+        ]
+      }
+    ]
+  },
+  "status": {}
+}

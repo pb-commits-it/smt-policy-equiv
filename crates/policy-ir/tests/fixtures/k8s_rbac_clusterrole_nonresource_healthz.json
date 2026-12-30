@@ -1,0 +1,22 @@
+{
+  "apiVersion": "rbac.authorization.k8s.io/v1",
+  "kind": "ClusterRole",
+  "metadata": {
+    "name": "probe-health-reader",
+    "uid": "6e7b8f92-1c43-4d2e-9a10-000000000003",
+    "resourceVersion": "99210",
+    "creationTimestamp": "2026-12-03T08:30:00Z",
+    "finalizers": []
+  },
+  "rules": [
+    {
+      "nonResourceURLs": ["/healthz", "/readyz", "/api/**"],
+      "verbs": ["get"]
+    },
+    {
+      "apiGroups": ["apps"],
+      "resources": ["deployments", "statefulsets"],
+      "verbs": ["get", "list"]
+    }
+  ]
+}
