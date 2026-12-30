@@ -223,7 +223,7 @@ fn lower_raw_principal(p: &RawPrincipal, stmt_id: &str) -> Result<BoolExpr, Pars
     }
 }
 
-fn lower_string_field_clause(
+pub(crate) fn lower_string_field_clause(
     field: StringField,
     pos: Option<&OneOrMany<String>>,
     neg: Option<&OneOrMany<String>>,

@@ -12,6 +12,8 @@ pub enum Dialect {
     Iam,
     Envoy,
     Cidr,
+    #[serde(rename = "scp")]
+    AwsScp,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
