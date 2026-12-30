@@ -42,6 +42,38 @@ pub struct Counterexample {
     pub new_decision: ConcreteTrace,
 }
 
+/// Exact four-way semantic delta partition between `old` and `new` policies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeltaClassification {
+    Equivalent,
+    /// `SAT(new && !old) && UNSAT(old && !new)`.
+    Widened,
+    /// `UNSAT(new && !old) && SAT(old && !new)`.
+    Narrowed,
+    /// `SAT(new && !old) && SAT(old && !new)`.
+    Both,
+}
+
+/// Canonicalized, `eval_concrete`-verified counterexample witness with a single-line summary.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MinimalWitness {
+    /// Flattened `eval_concrete`-verified witness (`principal`, `action`, `resource`,
+    /// `source_ip`, `dst_port`, `proto`, `context`, `old_decision`, `new_decision`).
+    #[serde(flatten)]
+    pub counterexample: Counterexample,
+    /// Single-line, terminal-safe human-readable summary.
+    pub summary: String,
+}
+
+/// Four-way semantic delta report with canonicalized witnesses for each diverging direction.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiffClassificationReport {
+    pub classification: DeltaClassification,
+    pub widened_witness: Option<Box<MinimalWitness>>,
+    pub narrowed_witness: Option<Box<MinimalWitness>>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AuditFindingKind {

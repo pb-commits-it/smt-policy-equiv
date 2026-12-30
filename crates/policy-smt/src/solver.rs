@@ -13,7 +13,11 @@ use crate::lower::CompiledPair;
 use crate::lower_ctx::SymBool;
 use crate::model_decode::{decode_concrete_request, verify_counterexample};
 use crate::reglan_oracle::{RegLanOracle, RegLanResult};
-use crate::types::{AuditFinding, AuditFindingKind, Counterexample, DiffVerdict, SubsumesVerdict};
+use crate::types::{
+    AuditFinding, AuditFindingKind, Counterexample, DeltaClassification, DiffClassificationReport,
+    DiffVerdict, SubsumesVerdict,
+};
+use crate::witness::{minimize_witness, reconstruct_request};
 use crate::z3_proc::{resolve_z3_bin, SatStatus, Z3Process};
 
 pub const DEFAULT_TIMEOUT_MS: u64 = 15_000;
@@ -80,6 +84,90 @@ impl Z3Solver {
             self.reset_after_error();
         }
         res
+    }
+
+    /// Classify the semantic delta (`Equivalent`, `Widened`, `Narrowed`, or `Both`) and return
+    /// canonically minimized, `eval_concrete`-verified witnesses for each diverging direction.
+    pub fn diff_classify(
+        &mut self,
+        old: &PolicyIr,
+        new: &PolicyIr,
+    ) -> Result<DiffClassificationReport, SmtError> {
+        let deadline = self.deadline();
+        let res = self.diff_classify_inner(old, new, deadline);
+        if matches!(
+            res,
+            Err(SmtError::Io(_)
+                | SmtError::SolverProtocol(_)
+                | SmtError::SolverTimeout(_)
+                | SmtError::SolverUnknown(_))
+        ) {
+            self.reset_after_error();
+        }
+        res
+    }
+
+    fn diff_classify_inner(
+        &mut self,
+        old: &PolicyIr,
+        new: &PolicyIr,
+        deadline: Instant,
+    ) -> Result<DiffClassificationReport, SmtError> {
+        let verdict = self.diff_policies_inner(old, new, deadline)?;
+        match verdict {
+            DiffVerdict::Equivalent => Ok(DiffClassificationReport {
+                classification: DeltaClassification::Equivalent,
+                widened_witness: None,
+                narrowed_witness: None,
+            }),
+            DiffVerdict::NonEquivalent {
+                escalation,
+                regression,
+            } => {
+                let ctx_kinds = policy_ir::infer_context_kinds([old, new])?;
+                let widened_witness = match escalation {
+                    Some(cx) => {
+                        let req = reconstruct_request(&cx, &ctx_kinds)?;
+                        Some(Box::new(minimize_witness(
+                            old,
+                            new,
+                            &req,
+                            false,
+                            true,
+                            deadline,
+                            self.timeout_ms,
+                        )?))
+                    }
+                    None => None,
+                };
+                let narrowed_witness = match regression {
+                    Some(cx) => {
+                        let req = reconstruct_request(&cx, &ctx_kinds)?;
+                        Some(Box::new(minimize_witness(
+                            old,
+                            new,
+                            &req,
+                            true,
+                            false,
+                            deadline,
+                            self.timeout_ms,
+                        )?))
+                    }
+                    None => None,
+                };
+                let classification = match (&widened_witness, &narrowed_witness) {
+                    (None, None) => DeltaClassification::Equivalent,
+                    (Some(_), None) => DeltaClassification::Widened,
+                    (None, Some(_)) => DeltaClassification::Narrowed,
+                    (Some(_), Some(_)) => DeltaClassification::Both,
+                };
+                Ok(DiffClassificationReport {
+                    classification,
+                    widened_witness,
+                    narrowed_witness,
+                })
+            }
+        }
     }
 
     fn diff_policies_inner(
@@ -853,6 +941,10 @@ where
 
 pub fn diff_policies(old: &PolicyIr, new: &PolicyIr) -> Result<DiffVerdict, SmtError> {
     with_thread_solver(|s| s.diff_policies(old, new))
+}
+
+pub fn diff_classify(old: &PolicyIr, new: &PolicyIr) -> Result<DiffClassificationReport, SmtError> {
+    with_thread_solver(|s| s.diff_classify(old, new))
 }
 
 pub fn check_subsumes(
