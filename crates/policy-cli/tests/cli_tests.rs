@@ -476,4 +476,78 @@ fn cli_v02_diff_classify_shadowed_check_scp_and_check_k8s() {
     assert_eq!(out_ctrl.status.code(), Some(1));
     let j_ctrl: Value = serde_json::from_slice(&out_ctrl.stdout).expect("ctrl json");
     assert_eq!(j_ctrl["classification"], "widened");
+
+    // 6. NetworkPolicy dual-stack IPv4 vs IPv6 ipBlock family isolation via CLI
+    let np_v6_only = write_tmp(
+        "k8s_np_v6_only.json",
+        r#"{"apiVersion":"networking.k8s.io/v1","kind":"NetworkPolicy","metadata":{"name":"api","namespace":"prod"},"spec":{"podSelector":{"matchLabels":{"app":"api"}},"policyTypes":["Egress"],"egress":[{"to":[{"ipBlock":{"cidr":"::/0"}}]}]}}"#,
+    );
+    let np_v4_only = write_tmp(
+        "k8s_np_v4_only.json",
+        r#"{"apiVersion":"networking.k8s.io/v1","kind":"NetworkPolicy","metadata":{"name":"api","namespace":"prod"},"spec":{"podSelector":{"matchLabels":{"app":"api"}},"policyTypes":["Egress"],"egress":[{"to":[{"ipBlock":{"cidr":"0.0.0.0/0"}}]}]}}"#,
+    );
+    let np_dual = write_tmp(
+        "k8s_np_dual.json",
+        r#"{"apiVersion":"networking.k8s.io/v1","kind":"NetworkPolicy","metadata":{"name":"api","namespace":"prod"},"spec":{"podSelector":{"matchLabels":{"app":"api"}},"policyTypes":["Egress"],"egress":[{"to":[{"ipBlock":{"cidr":"::/0"}},{"ipBlock":{"cidr":"0.0.0.0/0"}}]}]}}"#,
+    );
+
+    let out_add_v4 = Command::new(bin())
+        .args([
+            "check-k8s",
+            np_v6_only.to_str().unwrap(),
+            np_dual.to_str().unwrap(),
+            "--format",
+            "json",
+        ])
+        .output()
+        .expect("run check-k8s v6 -> dual");
+    assert_eq!(out_add_v4.status.code(), Some(1));
+    let j_add_v4: Value = serde_json::from_slice(&out_add_v4.stdout).expect("add v4 json");
+    assert_eq!(j_add_v4["classification"], "widened");
+    let ip_add_v4: std::net::IpAddr = j_add_v4["widened_witness"]["source_ip"]
+        .as_str()
+        .expect("ipv4 witness")
+        .parse()
+        .expect("valid ip");
+    assert!(ip_add_v4.is_ipv4());
+
+    let out_rm_v4 = Command::new(bin())
+        .args([
+            "check-k8s",
+            np_dual.to_str().unwrap(),
+            np_v6_only.to_str().unwrap(),
+            "--format",
+            "json",
+        ])
+        .output()
+        .expect("run check-k8s dual -> v6");
+    assert_eq!(out_rm_v4.status.code(), Some(1));
+    let j_rm_v4: Value = serde_json::from_slice(&out_rm_v4.stdout).expect("rm v4 json");
+    assert_eq!(j_rm_v4["classification"], "narrowed");
+    let ip_rm_v4: std::net::IpAddr = j_rm_v4["narrowed_witness"]["source_ip"]
+        .as_str()
+        .expect("ipv4 witness")
+        .parse()
+        .expect("valid ip");
+    assert!(ip_rm_v4.is_ipv4());
+
+    let out_add_v6 = Command::new(bin())
+        .args([
+            "check-k8s",
+            np_v4_only.to_str().unwrap(),
+            np_dual.to_str().unwrap(),
+            "--format",
+            "json",
+        ])
+        .output()
+        .expect("run check-k8s v4 -> dual");
+    assert_eq!(out_add_v6.status.code(), Some(1));
+    let j_add_v6: Value = serde_json::from_slice(&out_add_v6.stdout).expect("add v6 json");
+    assert_eq!(j_add_v6["classification"], "widened");
+    let ip_add_v6: std::net::IpAddr = j_add_v6["widened_witness"]["source_ip"]
+        .as_str()
+        .expect("ipv6 witness")
+        .parse()
+        .expect("valid ip");
+    assert!(ip_add_v6.is_ipv6());
 }

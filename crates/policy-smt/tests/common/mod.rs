@@ -588,13 +588,16 @@ pub fn arb_k8s_netpol_raw() -> impl Strategy<Value = String> {
         _ => serde_json::json!({"matchExpressions": [{"key": "env", "operator": "NotIn", "values": ["blocked"]}]}),
     });
 
-    let peer = (0u8..7u8, label_sel.clone(), ns_sel).prop_map(|(kind, ps, nss)| match kind {
+    let peer = (0u8..10u8, label_sel.clone(), ns_sel).prop_map(|(kind, ps, nss)| match kind {
         0 => serde_json::json!({"ipBlock": {"cidr": "192.0.2.0/24"}}),
         1 => serde_json::json!({"ipBlock": {"cidr": "192.0.2.0/24", "except": ["192.0.2.128/25"]}}),
         2 => serde_json::json!({"ipBlock": {"cidr": "192.0.2.0/24", "except": ["192.0.2.0/25", "192.0.2.128/25"]}}),
-        3 => serde_json::json!({"ipBlock": {"cidr": "2001:db8::/32", "except": ["2001:db8:cafe::/48"]}}),
-        4 => serde_json::json!({"podSelector": ps}),
-        5 => serde_json::json!({"namespaceSelector": nss}),
+        3 => serde_json::json!({"ipBlock": {"cidr": "0.0.0.0/0"}}),
+        4 => serde_json::json!({"ipBlock": {"cidr": "2001:db8::/32", "except": ["2001:db8:cafe::/48"]}}),
+        5 => serde_json::json!({"ipBlock": {"cidr": "::/0"}}),
+        6 => serde_json::json!({"ipBlock": {"cidr": "::/0", "except": ["2001:db8::/32"]}}),
+        7 => serde_json::json!({"podSelector": ps}),
+        8 => serde_json::json!({"namespaceSelector": nss}),
         _ => serde_json::json!({"podSelector": ps, "namespaceSelector": nss}),
     });
 

@@ -13,6 +13,8 @@
 //! - All selector-based peers (`podSelector` and/or `namespaceSelector`) require
 //!   `k8s:peer_ns_label/kubernetes.io/metadata.name` to be present; a request without that key
 //!   models a cluster-external (non-pod) peer matched only by omitted/empty `from`/`to` or `ipBlock`.
+//! - `ipBlock` matching is address-family-scoped: IPv4 CIDRs match only IPv4 addresses, and IPv6
+//!   CIDRs (including `::/0`) exclude the IPv4-mapped `::ffff:0:0/96` range so they match only IPv6.
 
 use std::collections::BTreeMap;
 use std::net::IpAddr;
@@ -27,6 +29,12 @@ use crate::ir::{
 };
 
 const PEER_NS_NAME_KEY: &str = "k8s:peer_ns_label/kubernetes.io/metadata.name";
+
+/// Canonical 128-bit CIDR range `::ffff:0:0/96` where IPv4 addresses are embedded in `PolicyIr`.
+const IPV4_MAPPED_V6_CIDR: CidrBlock = CidrBlock {
+    network: 0x0000_0000_0000_0000_0000_ffff_0000_0000,
+    prefix_len: 96,
+};
 
 #[derive(Debug, Deserialize)]
 struct RawObjectMeta {
@@ -545,6 +553,14 @@ fn parse_cidr_with_family(raw: &str) -> Result<(IpFamily, CidrBlock), ParseError
     Ok((family, block))
 }
 
+fn cidr_overlaps(a: CidrBlock, b: CidrBlock) -> bool {
+    if a.prefix_len <= b.prefix_len {
+        a.contains_u128(b.network)
+    } else {
+        b.contains_u128(a.network)
+    }
+}
+
 fn lower_ip_block(ip_block: &RawIpBlock, stmt_id: &str) -> Result<BoolExpr, ParseError> {
     let (cidr_fam, cidr) = parse_cidr_with_family(&ip_block.cidr)?;
     let mut clauses = vec![
@@ -556,6 +572,15 @@ fn lower_ip_block(ip_block: &RawIpBlock, stmt_id: &str) -> Result<BoolExpr, Pars
             cidr,
         }),
     ];
+    // IPv4 CIDRs embed at `::ffff:0:0/96` (prefix_len >= 96) and already match only IPv4 peers.
+    // Guard any IPv6 CIDR overlapping `::ffff:0:0/96` (e.g., `::/0`, `::/64`) so IPv6 ipBlocks
+    // never cross-match IPv4 peers.
+    if cidr_fam == IpFamily::V6 && cidr_overlaps(cidr, IPV4_MAPPED_V6_CIDR) {
+        clauses.push(BoolExpr::negate(BoolExpr::Atom(Atom::IpInCidr {
+            target: CidrTarget::SourceIp,
+            cidr: IPV4_MAPPED_V6_CIDR,
+        })));
+    }
 
     if let Some(ref excepts) = ip_block.except {
         for ex_raw in excepts {

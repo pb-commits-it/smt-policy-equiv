@@ -726,6 +726,116 @@ fn k8s_netpol_validate_ip_block_and_fail_closed_checks() {
 }
 
 #[test]
+fn k8s_netpol_ip_block_matching_is_strictly_family_scoped() {
+    let np_v6_any = r#"{
+        "apiVersion": "networking.k8s.io/v1",
+        "kind": "NetworkPolicy",
+        "metadata": {"name": "v6-egress", "namespace": "prod"},
+        "spec": {
+            "podSelector": {"matchLabels": {"app": "api"}},
+            "policyTypes": ["Egress"],
+            "egress": [{"to": [{"ipBlock": {"cidr": "::/0"}}]}]
+        }
+    }"#;
+    let np_v6_prefix64 = r#"{
+        "apiVersion": "networking.k8s.io/v1",
+        "kind": "NetworkPolicy",
+        "metadata": {"name": "v6-p64-egress", "namespace": "prod"},
+        "spec": {
+            "podSelector": {"matchLabels": {"app": "api"}},
+            "policyTypes": ["Egress"],
+            "egress": [{"to": [{"ipBlock": {"cidr": "::/64"}}]}]
+        }
+    }"#;
+    let np_v4_any = r#"{
+        "apiVersion": "networking.k8s.io/v1",
+        "kind": "NetworkPolicy",
+        "metadata": {"name": "v4-egress", "namespace": "prod"},
+        "spec": {
+            "podSelector": {"matchLabels": {"app": "api"}},
+            "policyTypes": ["Egress"],
+            "egress": [{"to": [{"ipBlock": {"cidr": "0.0.0.0/0"}}]}]
+        }
+    }"#;
+
+    let ir_v6 = parse_k8s_netpol(np_v6_any).unwrap();
+    let ir_v6_64 = parse_k8s_netpol(np_v6_prefix64).unwrap();
+    let ir_v4 = parse_k8s_netpol(np_v4_any).unwrap();
+
+    let req_v4 = netpol_req(
+        Some("egress"),
+        Some("prod"),
+        &[("app", "api")],
+        &[],
+        &[],
+        Some(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1))),
+        443,
+        6,
+    );
+    let req_v6 = netpol_req(
+        Some("egress"),
+        Some("prod"),
+        &[("app", "api")],
+        &[],
+        &[],
+        Some(IpAddr::V6(Ipv6Addr::new(0x2001, 0x0db8, 0, 0, 0, 0, 0, 1))),
+        443,
+        6,
+    );
+    let req_v6_loopback = netpol_req(
+        Some("egress"),
+        Some("prod"),
+        &[("app", "api")],
+        &[],
+        &[],
+        Some(IpAddr::V6(Ipv6Addr::LOCALHOST)),
+        443,
+        6,
+    );
+    let req_no_ip = netpol_req(
+        Some("egress"),
+        Some("prod"),
+        &[("app", "api")],
+        &[],
+        &[],
+        None,
+        443,
+        6,
+    );
+
+    // IPv6 `::/0` matches native IPv6 only — NEVER IPv4 or absent IP
+    assert!(!eval_concrete(&ir_v6, &req_v4).allowed);
+    assert!(eval_concrete(&ir_v6, &req_v6).allowed);
+    assert!(eval_concrete(&ir_v6, &req_v6_loopback).allowed);
+    assert!(!eval_concrete(&ir_v6, &req_no_ip).allowed);
+
+    // IPv6 `::/64` (which numerically covers `::ffff:0:0/96`) matches `::1` only — NEVER IPv4
+    assert!(!eval_concrete(&ir_v6_64, &req_v4).allowed);
+    assert!(!eval_concrete(&ir_v6_64, &req_v6).allowed);
+    assert!(eval_concrete(&ir_v6_64, &req_v6_loopback).allowed);
+
+    // IPv4 `0.0.0.0/0` matches IPv4 only — NEVER IPv6
+    assert!(eval_concrete(&ir_v4, &req_v4).allowed);
+    assert!(!eval_concrete(&ir_v4, &req_v6).allowed);
+    assert!(!eval_concrete(&ir_v4, &req_v6_loopback).allowed);
+    assert!(!eval_concrete(&ir_v4, &req_no_ip).allowed);
+
+    for (raw, ir) in [
+        (np_v6_any, &ir_v6),
+        (np_v6_prefix64, &ir_v6_64),
+        (np_v4_any, &ir_v4),
+    ] {
+        for r in [&req_v4, &req_v6, &req_v6_loopback, &req_no_ip] {
+            assert_eq!(
+                eval_concrete(ir, r).allowed,
+                ref_oracles::ref_eval_k8s_netpol(raw, r),
+                "family-scoped ipBlock oracle mismatch on req={r:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn raw_k8s_oracles_agree_with_ir_across_comprehensive_grids() {
     // RBAC grid across all 3 RBAC fixtures
     let rbac_fixtures = [

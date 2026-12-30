@@ -188,6 +188,33 @@ def test_python_v02_diff_classify_shadowed_scp_k8s_and_prover():
     assert eg_delta["classification"] == "widened"
     assert "k8s:peer_ns_label/kubernetes.io/metadata.name" not in eg_delta["widened_witness"]["context"]
 
+    np_v6_only = json.dumps({
+        "apiVersion": "networking.k8s.io/v1",
+        "kind": "NetworkPolicy",
+        "metadata": {"name": "api", "namespace": "prod"},
+        "spec": {
+            "podSelector": {"matchLabels": {"app": "api"}},
+            "policyTypes": ["Egress"],
+            "egress": [{"to": [{"ipBlock": {"cidr": "::/0"}}]}],
+        },
+    })
+    np_dual_stack = json.dumps({
+        "apiVersion": "networking.k8s.io/v1",
+        "kind": "NetworkPolicy",
+        "metadata": {"name": "api", "namespace": "prod"},
+        "spec": {
+            "podSelector": {"matchLabels": {"app": "api"}},
+            "policyTypes": ["Egress"],
+            "egress": [{"to": [{"ipBlock": {"cidr": "::/0"}}, {"ipBlock": {"cidr": "0.0.0.0/0"}}]}],
+        },
+    })
+    v4_added = spe.check_k8s(np_v6_only, np_dual_stack)
+    assert v4_added["classification"] == "widened"
+    assert "." in v4_added["widened_witness"]["source_ip"]
+    v4_removed = spe.check_k8s(np_dual_stack, np_v6_only)
+    assert v4_removed["classification"] == "narrowed"
+    assert "." in v4_removed["narrowed_witness"]["source_ip"]
+
     # Warm PolicyProver exposes all v0.2 methods + audit_policy
     prover = spe.PolicyProver()
     assert prover.diff_classify(old_iam, wide_iam, dialect="iam")["classification"] == "widened"

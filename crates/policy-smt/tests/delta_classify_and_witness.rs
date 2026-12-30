@@ -629,6 +629,139 @@ fn k8s_netpol_namespace_selector_excludes_external_non_pod_peers() {
 }
 
 #[test]
+fn k8s_netpol_ip_block_v4_and_v6_families_do_not_cross_match() {
+    let mut solver = Z3Solver::new().unwrap();
+
+    let mk_egress_ipblocks = |peers_json: &str| {
+        parse_k8s_netpol(&format!(
+            r#"{{
+                "apiVersion": "networking.k8s.io/v1",
+                "kind": "NetworkPolicy",
+                "metadata": {{"name": "api", "namespace": "prod"}},
+                "spec": {{
+                    "podSelector": {{"matchLabels": {{"app": "api"}}}},
+                    "policyTypes": ["Egress"],
+                    "egress": [{{"to": {peers_json}}}]
+                }}
+            }}"#
+        ))
+        .unwrap()
+    };
+
+    let v6_only = mk_egress_ipblocks(r#"[{"ipBlock": {"cidr": "::/0"}}]"#);
+    let v4_only = mk_egress_ipblocks(r#"[{"ipBlock": {"cidr": "0.0.0.0/0"}}]"#);
+    let dual_stack = mk_egress_ipblocks(
+        r#"[{"ipBlock": {"cidr": "::/0"}}, {"ipBlock": {"cidr": "0.0.0.0/0"}}]"#,
+    );
+    let dual_stack_split = mk_egress_ipblocks(
+        r#"[
+            {"ipBlock": {"cidr": "0.0.0.0/1"}},
+            {"ipBlock": {"cidr": "128.0.0.0/1"}},
+            {"ipBlock": {"cidr": "::/1"}},
+            {"ipBlock": {"cidr": "8000::/1"}}
+        ]"#,
+    );
+
+    // 1. Adding 0.0.0.0/0 alongside ::/0 widens to IPv4 destinations (MUST NOT be Equivalent!)
+    let r_add_v4 = solver.diff_classify(&v6_only, &dual_stack).unwrap();
+    assert_eq!(r_add_v4.classification, DeltaClassification::Widened);
+    assert_partition_invariant(&r_add_v4);
+    let w_v4 = &r_add_v4.widened_witness.as_ref().unwrap().counterexample;
+    assert!(
+        matches!(w_v4.source_ip, Some(IpAddr::V4(_))),
+        "expected IPv4 widened witness, got {:?}",
+        w_v4.source_ip
+    );
+
+    // 2. Removing 0.0.0.0/0 while keeping ::/0 narrows IPv4 destinations
+    let r_rm_v4 = solver.diff_classify(&dual_stack, &v6_only).unwrap();
+    assert_eq!(r_rm_v4.classification, DeltaClassification::Narrowed);
+    assert_partition_invariant(&r_rm_v4);
+    let n_v4 = &r_rm_v4.narrowed_witness.as_ref().unwrap().counterexample;
+    assert!(
+        matches!(n_v4.source_ip, Some(IpAddr::V4(_))),
+        "expected IPv4 narrowed witness, got {:?}",
+        n_v4.source_ip
+    );
+
+    // 3. Adding ::/0 alongside 0.0.0.0/0 widens to IPv6 destinations
+    let r_add_v6 = solver.diff_classify(&v4_only, &dual_stack).unwrap();
+    assert_eq!(r_add_v6.classification, DeltaClassification::Widened);
+    assert_partition_invariant(&r_add_v6);
+    let w_v6 = &r_add_v6.widened_witness.as_ref().unwrap().counterexample;
+    assert!(
+        matches!(w_v6.source_ip, Some(IpAddr::V6(_))),
+        "expected IPv6 widened witness, got {:?}",
+        w_v6.source_ip
+    );
+
+    // 4. Removing ::/0 while keeping 0.0.0.0/0 narrows IPv6 destinations
+    let r_rm_v6 = solver.diff_classify(&dual_stack, &v4_only).unwrap();
+    assert_eq!(r_rm_v6.classification, DeltaClassification::Narrowed);
+    assert_partition_invariant(&r_rm_v6);
+    let n_v6 = &r_rm_v6.narrowed_witness.as_ref().unwrap().counterexample;
+    assert!(
+        matches!(n_v6.source_ip, Some(IpAddr::V6(_))),
+        "expected IPv6 narrowed witness, got {:?}",
+        n_v6.source_ip
+    );
+
+    // 5. Replacing 0.0.0.0/0 with ::/0 is Both (widened IPv6, narrowed IPv4)
+    let r_swap = solver.diff_classify(&v4_only, &v6_only).unwrap();
+    assert_eq!(r_swap.classification, DeltaClassification::Both);
+    assert_partition_invariant(&r_swap);
+    assert!(matches!(
+        r_swap
+            .widened_witness
+            .as_ref()
+            .unwrap()
+            .counterexample
+            .source_ip,
+        Some(IpAddr::V6(_))
+    ));
+    assert!(matches!(
+        r_swap
+            .narrowed_witness
+            .as_ref()
+            .unwrap()
+            .counterexample
+            .source_ip,
+        Some(IpAddr::V4(_))
+    ));
+
+    // 6. Dual-stack /0 union equals 2x/1 v4 + 2x/1 v6 split
+    let r_split = solver
+        .diff_classify(&dual_stack, &dual_stack_split)
+        .unwrap();
+    assert_eq!(r_split.classification, DeltaClassification::Equivalent);
+    assert_partition_invariant(&r_split);
+
+    // 7. Adding an IPv4 /24 alongside ::/0 (with IPv6 except) widens on IPv4
+    let v6_except =
+        mk_egress_ipblocks(r#"[{"ipBlock": {"cidr": "::/0", "except": ["2001:db8::/32"]}}]"#);
+    let v6_except_plus_v4 = mk_egress_ipblocks(
+        r#"[
+            {"ipBlock": {"cidr": "::/0", "except": ["2001:db8::/32"]}},
+            {"ipBlock": {"cidr": "192.0.2.0/24"}}
+        ]"#,
+    );
+    let r_v6_ex = solver
+        .diff_classify(&v6_except, &v6_except_plus_v4)
+        .unwrap();
+    assert_eq!(r_v6_ex.classification, DeltaClassification::Widened);
+    assert_partition_invariant(&r_v6_ex);
+    assert!(matches!(
+        r_v6_ex
+            .widened_witness
+            .as_ref()
+            .unwrap()
+            .counterexample
+            .source_ip,
+        Some(IpAddr::V4(_))
+    ));
+}
+
+#[test]
 fn diff_classify_is_byte_identical_across_fresh_z3_solvers() {
     let root = repo_root();
     let t01_old = parse_policy(

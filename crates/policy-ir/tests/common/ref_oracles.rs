@@ -537,6 +537,24 @@ fn raw_k8s_netpol_ports_match(rule: &Value, req: &ConcreteRequest) -> bool {
     })
 }
 
+fn raw_ip_is_v4_family(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(_) => true,
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().is_some(),
+    }
+}
+
+fn raw_k8s_netpol_cidr_contains(cidr: &str, ip: IpAddr) -> bool {
+    let trimmed = cidr.trim();
+    let addr_s = trimmed.split_once('/').map(|(a, _)| a).unwrap_or(trimmed);
+    let net_ip: IpAddr = addr_s.parse().expect("valid test CIDR IP");
+    let cidr_is_v4 = matches!(net_ip, IpAddr::V4(_));
+    if cidr_is_v4 != raw_ip_is_v4_family(ip) {
+        return false;
+    }
+    raw_cidr_contains(trimmed, ip)
+}
+
 fn raw_k8s_netpol_peers_match(
     rule: &Value,
     peer_field: &str,
@@ -555,13 +573,13 @@ fn raw_k8s_netpol_peers_match(
                 return false;
             };
             let cidr = ip_block.get("cidr").and_then(Value::as_str).expect("cidr");
-            if !raw_cidr_contains(cidr, ip) {
+            if !raw_k8s_netpol_cidr_contains(cidr, ip) {
                 return false;
             }
             if let Some(excepts) = ip_block.get("except").and_then(Value::as_array) {
                 if excepts
                     .iter()
-                    .any(|ex| raw_cidr_contains(ex.as_str().expect("except cidr"), ip))
+                    .any(|ex| raw_k8s_netpol_cidr_contains(ex.as_str().expect("except cidr"), ip))
                 {
                     return false;
                 }
