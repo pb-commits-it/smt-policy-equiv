@@ -75,3 +75,114 @@ def test_python_subsumes_audit_emit_and_errors():
     bad_iam = json.dumps({"Statement": [{"Effect": "Allow", "Action": "*", "Resource": "arn:aws:s3:::${aws:username}/*"}]})
     with pytest.raises(ValueError):
         spe.audit_policy(bad_iam, dialect="iam")
+
+
+def test_python_v02_diff_classify_shadowed_scp_k8s_and_prover():
+    old_iam = json.dumps({
+        "Version": "2012-10-17",
+        "Statement": [
+            {"Sid": "R", "Effect": "Allow", "Action": "s3:GetObject", "Resource": "arn:aws:s3:::prod/*"},
+        ],
+    })
+    wide_iam = json.dumps({
+        "Version": "2012-10-17",
+        "Statement": [
+            {"Sid": "RW", "Effect": "Allow", "Action": ["s3:GetObject", "s3:PutObject"], "Resource": "arn:aws:s3:::prod/*"},
+        ],
+    })
+    rep = spe.diff_classify(old_iam, wide_iam, dialect="iam")
+    assert rep["classification"] == "widened"
+    assert rep["widened_witness"]["action"] == "s3:putobject"
+    assert rep["narrowed_witness"] is None
+
+    dup_iam = json.dumps({
+        "Version": "2012-10-17",
+        "Statement": [
+            {"Sid": "Keep", "Effect": "Allow", "Action": "s3:GetObject", "Resource": "arn:aws:s3:::x/*"},
+            {"Sid": "Dup", "Effect": "Allow", "Action": "s3:GetObject", "Resource": "arn:aws:s3:::x/*"},
+        ],
+    })
+    sh_json = spe.detect_shadowed_rules(dup_iam, dialect="iam", format="json")
+    assert sh_json["dead_count"] == 1
+    assert sh_json["diagnostics"][0]["sarif_rule_id"] == "POL104"
+    assert sh_json["diagnostics"][0]["shadowed_by"] == ["Keep"]
+
+    sh_sarif = spe.detect_shadowed_rules(dup_iam, dialect="iam", format="sarif", artifact_uri="my policy.json")
+    assert sh_sarif["version"] == "2.1.0"
+    assert sh_sarif["runs"][0]["results"][0]["ruleId"] == "POL104"
+    assert sh_sarif["runs"][0]["results"][0]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] == "my%20policy.json"
+
+    scp_full = json.dumps({
+        "Version": "2012-10-17",
+        "Statement": [{"Sid": "Full", "Effect": "Allow", "Action": "*", "Resource": "*"}],
+    })
+    scp_deny_s3 = json.dumps({
+        "Version": "2012-10-17",
+        "Statement": [{"Sid": "DenyS3", "Effect": "Deny", "Action": "s3:*", "Resource": "*"}],
+    })
+
+    # Both list[str] and list[list[str]] shapes supported
+    scp_res = spe.check_scp([scp_full], old_iam, [[scp_full, scp_deny_s3]])
+    assert scp_res["classification"] == "narrowed"
+    assert scp_res["narrowed_witness"] is not None
+
+    scp_sh = spe.shadowed_scp([[scp_full, scp_deny_s3]], old_iam, format="json")
+    assert scp_sh["dead_count"] == 1
+    assert scp_sh["diagnostics"][0]["shadowed_by"] == ["scp[0][1]:DenyS3"]
+
+    scp_sh_sarif = spe.shadowed_scp([scp_full], old_iam, format="sarif", artifact_uri="org/scp.json")
+    assert scp_sh_sarif["version"] == "2.1.0"
+    assert scp_sh_sarif["runs"][0]["results"] == []
+
+    role_old = json.dumps({
+        "apiVersion": "rbac.authorization.k8s.io/v1",
+        "kind": "Role",
+        "metadata": {"name": "r", "namespace": "prod"},
+        "rules": [{"apiGroups": [""], "resources": ["pods/*"], "verbs": ["create"]}],
+    })
+    role_new = json.dumps({
+        "apiVersion": "rbac.authorization.k8s.io/v1",
+        "kind": "Role",
+        "metadata": {"name": "r", "namespace": "prod"},
+        "rules": [{"apiGroups": [""], "resources": ["pods/*", "pods/exec"], "verbs": ["create"]}],
+    })
+    k8s_res = spe.check_k8s(role_old, role_new, kind="auto")
+    assert k8s_res["classification"] == "widened"
+    assert k8s_res["widened_witness"]["resource"] == "pods/exec"
+
+    np_old = json.dumps({
+        "apiVersion": "networking.k8s.io/v1",
+        "kind": "NetworkPolicy",
+        "metadata": {"name": "np", "namespace": "prod"},
+        "spec": {"podSelector": {"matchLabels": {"app": "api"}}, "policyTypes": ["Ingress"], "ingress": []},
+    })
+    np_eq = json.dumps({
+        "apiVersion": "networking.k8s.io/v1",
+        "kind": "NetworkPolicy",
+        "metadata": {"name": "np", "namespace": "prod"},
+        "spec": {"podSelector": {"matchLabels": {"app": "api"}}, "ingress": [], "egress": []},
+    })
+    assert spe.check_k8s(np_old, np_eq)["classification"] == "equivalent"
+
+    # Warm PolicyProver exposes all v0.2 methods + audit_policy
+    prover = spe.PolicyProver()
+    assert prover.diff_classify(old_iam, wide_iam, dialect="iam")["classification"] == "widened"
+    assert len(prover.audit_policy(dup_iam, dialect="iam")) == 0
+    assert prover.detect_shadowed_rules(dup_iam, dialect="iam")["dead_count"] == 1
+    assert prover.check_scp([scp_full], old_iam, [[scp_full, scp_deny_s3]])["classification"] == "narrowed"
+    assert prover.shadowed_scp([[scp_full, scp_deny_s3]], old_iam)["dead_count"] == 1
+    assert prover.check_k8s(role_old, role_new)["classification"] == "widened"
+
+    # Fail-closed ValueError checks
+    with pytest.raises(ValueError):
+        spe.detect_shadowed_rules(dup_iam, dialect="iam", format="xml")
+    with pytest.raises(ValueError):
+        spe.check_scp(scp_full, old_iam, [scp_full])  # bare str instead of list
+    with pytest.raises(ValueError):
+        spe.check_scp([[]], old_iam, [scp_full])  # empty inner layer
+    with pytest.raises(ValueError):
+        spe.check_k8s(role_old, np_old, kind="auto")  # kind mismatch
+    with pytest.raises(ValueError):
+        spe.check_k8s(role_old, role_new, kind="bogus")
+    with pytest.raises(ValueError):
+        spe.diff_classify(old_iam, wide_iam, dialect="bogus")

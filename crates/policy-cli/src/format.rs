@@ -1,6 +1,9 @@
 use std::fmt::Write as _;
 
-use policy_smt::{AuditFinding, Counterexample, DiffVerdict, SubsumesVerdict};
+use policy_smt::{
+    AuditFinding, Counterexample, DeltaClassification, DiffClassificationReport, DiffVerdict,
+    MinimalWitness, ShadowReport, SubsumesVerdict,
+};
 
 /// Escape ASCII/Unicode control characters so untrusted policy IDs cannot inject ANSI escapes.
 pub fn sanitize_terminal(s: &str) -> String {
@@ -70,6 +73,73 @@ pub fn format_audit_text(findings: &[AuditFinding]) -> String {
         );
     }
     out
+}
+
+pub fn format_diff_classify_text(report: &DiffClassificationReport) -> String {
+    let label = match report.classification {
+        DeltaClassification::Equivalent => "EQUIVALENT",
+        DeltaClassification::Widened => "WIDENED",
+        DeltaClassification::Narrowed => "NARROWED",
+        DeltaClassification::Both => "BOTH (WIDENED AND NARROWED)",
+    };
+    let mut out = format!("CLASSIFICATION: {label}\n");
+    if let Some(ref w) = report.widened_witness {
+        out.push_str("\n[WIDENED] Minimal newly permitted witness (old=DENY, new=ALLOW):\n");
+        write_minimal_witness(&mut out, w);
+    }
+    if let Some(ref n) = report.narrowed_witness {
+        out.push_str("\n[NARROWED] Minimal newly blocked witness (old=ALLOW, new=DENY):\n");
+        write_minimal_witness(&mut out, n);
+    }
+    out
+}
+
+pub fn format_shadow_report_text(report: &ShadowReport) -> String {
+    if report.dead_count == 0 {
+        return format!(
+            "SHADOWED: CLEAN (0 dead, shadowed, or redundant statements out of {})\n",
+            report.total_statements
+        );
+    }
+    let mut out = format!(
+        "SHADOWED: {} FINDING(S) (out of {} statements)\n",
+        report.dead_count, report.total_statements
+    );
+    for d in &report.diagnostics {
+        let cover = if d.shadowed_by.is_empty() {
+            String::new()
+        } else {
+            let suffix = if d.attribution_truncated {
+                " (truncated)"
+            } else {
+                ""
+            };
+            format!(
+                " [covered by: {}{}]",
+                d.shadowed_by
+                    .iter()
+                    .map(|s| sanitize_terminal(s))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                suffix
+            )
+        };
+        let _ = writeln!(
+            out,
+            "  - [{}] #{} {}: {}{}",
+            sanitize_terminal(&d.sarif_rule_id),
+            d.statement_index,
+            sanitize_terminal(&d.statement_id),
+            sanitize_terminal(&d.message),
+            cover
+        );
+    }
+    out
+}
+
+pub fn write_minimal_witness(out: &mut String, witness: &MinimalWitness) {
+    let _ = writeln!(out, "  summary   : {}", sanitize_terminal(&witness.summary));
+    write_counterexample(out, &witness.counterexample);
 }
 
 fn write_counterexample(out: &mut String, cx: &Counterexample) {
