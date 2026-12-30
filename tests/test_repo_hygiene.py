@@ -188,7 +188,7 @@ def test_svg_plates_strict_xml_and_no_external_urls():
             )
 
 
-def test_verify_sh_fails_closed_on_missing_z3_and_python(tmp_path: pathlib.Path):
+def _make_isolated_verify(tmp_path: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path, pathlib.Path, pathlib.Path]:
     iso_repo = tmp_path / "repo"
     iso_scripts = iso_repo / "scripts"
     iso_scripts.mkdir(parents=True)
@@ -198,25 +198,51 @@ def test_verify_sh_fails_closed_on_missing_z3_and_python(tmp_path: pathlib.Path)
 
     iso_bin = tmp_path / "bin"
     iso_bin.mkdir()
-    for tool in ("bash", "dirname", "grep", "cat", "env"):
+    for tool in ("bash", "dirname", "grep", "cat", "env", "sha256sum", "rm"):
         src = shutil.which(tool)
         assert src is not None, f"missing POSIX utility {tool}"
         os.symlink(src, iso_bin / tool)
 
+    cargo_log = tmp_path / "cargo.log"
     stub_cargo = iso_bin / "cargo"
-    stub_cargo.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    stub_cargo.write_text(
+        f"#!/usr/bin/env bash\nprintf '%s\\n' \"$*\" >> {str(cargo_log)!r}\nexit 0\n",
+        encoding="utf-8",
+    )
     stub_cargo.chmod(0o755)
 
     empty_home = tmp_path / "empty_home"
     empty_home.mkdir()
+    return iso_repo, verify_dst, iso_bin, empty_home
 
+
+def _add_stub_rustup_msrv(iso_bin: pathlib.Path) -> None:
+    stub = iso_bin / "rustup"
+    stub.write_text(
+        "#!/usr/bin/env bash\necho '1.85.0-x86_64-unknown-linux-gnu'\nexit 0\n",
+        encoding="utf-8",
+    )
+    stub.chmod(0o755)
+
+
+def _add_stub_z3(iso_bin: pathlib.Path) -> pathlib.Path:
+    stub = iso_bin / "z3"
+    stub.write_text(
+        "#!/usr/bin/env bash\necho 'Z3 version 5.4.1 - 64 bit'\nexit 0\n",
+        encoding="utf-8",
+    )
+    stub.chmod(0o755)
+    return stub
+
+
+def test_verify_sh_fails_closed_on_missing_msrv(tmp_path: pathlib.Path):
+    iso_repo, verify_dst, iso_bin, empty_home = _make_isolated_verify(tmp_path)
     env = {
         "PATH": str(iso_bin),
         "HOME": str(empty_home),
         "Z3_BIN": "/nonexistent/z3",
     }
 
-    # Sub-test 1: default strict mode must fail closed when prerequisites are missing.
     p_strict = subprocess.run(
         [str(iso_bin / "bash"), str(verify_dst)],
         cwd=iso_repo,
@@ -225,10 +251,10 @@ def test_verify_sh_fails_closed_on_missing_z3_and_python(tmp_path: pathlib.Path)
         capture_output=True,
         check=False,
     )
-    assert p_strict.returncode != 0, f"verify.sh succeeded without z3/msrv/python:\n{p_strict.stdout}\n{p_strict.stderr}"
+    assert p_strict.returncode != 0
+    assert "MSRV 1.85.0" in p_strict.stderr
     assert "ALL CHECKS PASSED" not in p_strict.stdout
 
-    # Sub-test 2: explicit --allow-partial runs available legs and reports PARTIAL CHECKS PASSED.
     p_partial = subprocess.run(
         [str(iso_bin / "bash"), str(verify_dst), "--allow-partial"],
         cwd=iso_repo,
@@ -239,9 +265,9 @@ def test_verify_sh_fails_closed_on_missing_z3_and_python(tmp_path: pathlib.Path)
     )
     assert p_partial.returncode == 0, f"--allow-partial failed:\n{p_partial.stdout}\n{p_partial.stderr}"
     assert "PARTIAL CHECKS PASSED" in p_partial.stdout
+    assert "msrv-1.85.0" in p_partial.stdout
     assert "ALL CHECKS PASSED" not in p_partial.stdout
 
-    # Sub-test 3: unknown flags must exit 2.
     p_bad = subprocess.run(
         [str(iso_bin / "bash"), str(verify_dst), "--bogus-flag"],
         cwd=iso_repo,
@@ -250,9 +276,8 @@ def test_verify_sh_fails_closed_on_missing_z3_and_python(tmp_path: pathlib.Path)
         capture_output=True,
         check=False,
     )
-    assert p_bad.returncode == 2, f"expected exit 2 on unknown flag, got {p_bad.returncode}"
+    assert p_bad.returncode == 2
 
-    # Sub-test 4: --help exits 0 and documents --allow-partial.
     p_help = subprocess.run(
         [str(iso_bin / "bash"), str(verify_dst), "--help"],
         cwd=iso_repo,
@@ -263,3 +288,183 @@ def test_verify_sh_fails_closed_on_missing_z3_and_python(tmp_path: pathlib.Path)
     )
     assert p_help.returncode == 0
     assert "--allow-partial" in p_help.stdout
+
+
+def test_verify_sh_fails_closed_on_missing_z3(tmp_path: pathlib.Path):
+    iso_repo, verify_dst, iso_bin, empty_home = _make_isolated_verify(tmp_path)
+    _add_stub_rustup_msrv(iso_bin)
+    env = {
+        "PATH": str(iso_bin),
+        "HOME": str(empty_home),
+        "Z3_BIN": "/nonexistent/z3",
+    }
+
+    p_strict = subprocess.run(
+        [str(iso_bin / "bash"), str(verify_dst)],
+        cwd=iso_repo,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert p_strict.returncode != 0
+    assert "z3 binary not found" in p_strict.stderr
+    assert "ALL CHECKS PASSED" not in p_strict.stdout
+
+    p_partial = subprocess.run(
+        [str(iso_bin / "bash"), str(verify_dst), "--allow-partial"],
+        cwd=iso_repo,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert p_partial.returncode == 0, f"--allow-partial failed:\n{p_partial.stdout}\n{p_partial.stderr}"
+    assert "PARTIAL CHECKS PASSED" in p_partial.stdout
+    assert "z3-workspace-tests" in p_partial.stdout
+    assert "python-sdk-z3" in p_partial.stdout
+    cargo_calls = (tmp_path / "cargo.log").read_text(encoding="utf-8")
+    assert "test -p policy-ir --locked --release" in cargo_calls
+
+
+def test_verify_sh_fails_closed_on_missing_venv(tmp_path: pathlib.Path):
+    # Subcase A: neither uv nor python3 available
+    iso_repo, verify_dst, iso_bin, empty_home = _make_isolated_verify(tmp_path / "no_py")
+    _add_stub_rustup_msrv(iso_bin)
+    stub_z3 = _add_stub_z3(iso_bin)
+    env = {
+        "PATH": str(iso_bin),
+        "HOME": str(empty_home),
+        "Z3_BIN": str(stub_z3),
+    }
+
+    p_strict = subprocess.run(
+        [str(iso_bin / "bash"), str(verify_dst)],
+        cwd=iso_repo,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert p_strict.returncode != 0
+    assert ".venv/bin/maturin" in p_strict.stderr
+    assert "ALL CHECKS PASSED" not in p_strict.stdout
+
+    p_partial = subprocess.run(
+        [str(iso_bin / "bash"), str(verify_dst), "--allow-partial"],
+        cwd=iso_repo,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert p_partial.returncode == 0, f"--allow-partial failed:\n{p_partial.stdout}\n{p_partial.stderr}"
+    assert "PARTIAL CHECKS PASSED" in p_partial.stdout
+    assert "python-sdk" in p_partial.stdout
+
+    # Subcase B: offline provisioning failure (python3 -m venv fails) degrades cleanly under --allow-partial
+    iso_repo2, verify_dst2, iso_bin2, empty_home2 = _make_isolated_verify(tmp_path / "offline_py")
+    _add_stub_rustup_msrv(iso_bin2)
+    stub_z3_2 = _add_stub_z3(iso_bin2)
+    stub_py = iso_bin2 / "python3"
+    stub_py.write_text("#!/usr/bin/env bash\necho 'offline venv failure' >&2\nexit 1\n", encoding="utf-8")
+    stub_py.chmod(0o755)
+    env2 = {
+        "PATH": str(iso_bin2),
+        "HOME": str(empty_home2),
+        "Z3_BIN": str(stub_z3_2),
+    }
+
+    p_off_strict = subprocess.run(
+        [str(iso_bin2 / "bash"), str(verify_dst2)],
+        cwd=iso_repo2,
+        env=env2,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert p_off_strict.returncode != 0
+    assert "ALL CHECKS PASSED" not in p_off_strict.stdout
+
+    p_off_partial = subprocess.run(
+        [str(iso_bin2 / "bash"), str(verify_dst2), "--allow-partial"],
+        cwd=iso_repo2,
+        env=env2,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert p_off_partial.returncode == 0, (
+        f"offline venv failure must degrade cleanly under --allow-partial:\n"
+        f"{p_off_partial.stdout}\n{p_off_partial.stderr}"
+    )
+    assert "PARTIAL CHECKS PASSED" in p_off_partial.stdout
+    assert "python-sdk" in p_off_partial.stdout
+
+
+BLOCKED_TRAILER_DIGESTS = frozenset({
+    "7813670ff886c2f9397c151cf25b097663b3b1edda5c403ebf162982972b2c8e",
+})
+HOME_PATH_PATTERNS = (
+    re.compile(r"/(?:home|Users)/[A-Za-z0-9._-]+/"),
+    re.compile(r"[A-Za-z]:\\(?:Users|home)\\[A-Za-z0-9._-]+\\"),
+)
+TRAILER_LINE_RE = re.compile(r"(?m)^([A-Za-z][A-Za-z-]*-by):")
+
+
+def _iter_product_files() -> list[pathlib.Path]:
+    if (REPO_ROOT / ".git").exists():
+        raw = subprocess.check_output(
+            ["git", "ls-files", "-z"],
+            cwd=REPO_ROOT,
+        )
+        return [
+            REPO_ROOT / p.decode("utf-8")
+            for p in raw.split(b"\x00")
+            if p and (REPO_ROOT / p.decode("utf-8")).is_file()
+        ]
+    skip_dirs = {".git", ".venv", ".toolchain", "target", "__pycache__", ".pytest_cache"}
+    out: list[pathlib.Path] = []
+    for root, dirs, files in os.walk(REPO_ROOT):
+        dirs[:] = [d for d in dirs if d not in skip_dirs]
+        for fname in files:
+            out.append(pathlib.Path(root) / fname)
+    return out
+
+
+def test_public_repository_hygiene_invariants():
+    assert not (REPO_ROOT / ".github").exists(), ".github directory must not exist in this repository"
+
+    tracked = _iter_product_files()
+    assert tracked, "expected tracked repository files"
+    assert (REPO_ROOT / "tests/test_repo_hygiene.py") in tracked, (
+        "hygiene test must scan itself without self-exemption"
+    )
+
+    for path in tracked:
+        raw = path.read_bytes()
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+        rel = path.relative_to(REPO_ROOT)
+        for pat in HOME_PATH_PATTERNS:
+            m = pat.search(text)
+            assert m is None, f"absolute local profile path found in {rel}: {m.group(0)!r}"
+        for m in TRAILER_LINE_RE.finditer(text):
+            digest = hashlib.sha256(m.group(1).lower().encode("utf-8")).hexdigest()
+            assert digest not in BLOCKED_TRAILER_DIGESTS, (
+                f"disallowed attribution trailer found in {rel}: {m.group(1)!r}"
+            )
+
+    if (REPO_ROOT / ".git").exists():
+        log_text = subprocess.check_output(
+            ["git", "log", "--format=%B"],
+            cwd=REPO_ROOT,
+            text=True,
+        )
+        for m in TRAILER_LINE_RE.finditer(log_text):
+            digest = hashlib.sha256(m.group(1).lower().encode("utf-8")).hexdigest()
+            assert digest not in BLOCKED_TRAILER_DIGESTS, (
+                f"disallowed attribution trailer found in git log: {m.group(1)!r}"
+            )

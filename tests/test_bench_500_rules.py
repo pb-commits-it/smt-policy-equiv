@@ -61,6 +61,49 @@ def test_trophy_subtle_escalation_caught(case_name: str, dialect: str):
     assert esc["new_decision"]["allowed"] is True
 
 
+def test_v02_trophies_07_08_09_detected_with_minimal_witnesses():
+    # Trophy 07: SCP missing FullAWSAccess implicitly denies all identity access -> narrowed
+    d07 = TROPHY_DIR / "07_scp_implicit_deny_missing_allow"
+    rep07 = spe.check_scp(
+        [(d07 / "old.json").read_text(encoding="utf-8")],
+        (d07 / "identity.json").read_text(encoding="utf-8"),
+        [(d07 / "new.json").read_text(encoding="utf-8")],
+    )
+    assert rep07["classification"] == "narrowed"
+    nw07 = rep07["narrowed_witness"]
+    assert nw07 is not None
+    assert nw07["old_decision"]["allowed"] is True
+    assert nw07["new_decision"]["allowed"] is False
+
+    # Trophy 08: K8s RBAC subresource exec leak -> widened with */exec witness shape
+    d08 = TROPHY_DIR / "08_k8s_rbac_subresource_exec_leak"
+    rep08 = spe.check_k8s(
+        (d08 / "old.json").read_text(encoding="utf-8"),
+        (d08 / "new.json").read_text(encoding="utf-8"),
+        kind="auto",
+    )
+    assert rep08["classification"] == "widened"
+    ww08 = rep08["widened_witness"]
+    assert ww08 is not None
+    assert ww08["old_decision"]["allowed"] is False
+    assert ww08["new_decision"]["allowed"] is True
+    assert ww08["resource"].endswith("/exec") and len(ww08["resource"]) > len("/exec")
+
+    # Trophy 09: K8s NetworkPolicy AND -> OR peer split bypass -> widened
+    d09 = TROPHY_DIR / "09_k8s_netpol_peer_and_vs_or_bypass"
+    rep09 = spe.check_k8s(
+        (d09 / "old.json").read_text(encoding="utf-8"),
+        (d09 / "new.json").read_text(encoding="utf-8"),
+        kind="auto",
+    )
+    assert rep09["classification"] == "widened"
+    ww09 = rep09["widened_witness"]
+    assert ww09 is not None
+    assert ww09["old_decision"]["allowed"] is False
+    assert ww09["new_decision"]["allowed"] is True
+    assert ww09["dst_port"] == 5432 and ww09["proto"] == 6
+
+
 def _build_500_rule_iam_cidr_refactor(inject_bug: bool) -> tuple[str, str]:
     old_stmts = []
     new_stmts = []
@@ -228,14 +271,67 @@ def test_500_rule_cidr_first_match_refactor_equivalence_and_bug():
     assert _p95(bug_ms) < 300.0, f"500-rule CIDR bug p95={_p95(bug_ms):.1f} ms >= 300 ms"
 
 
+def test_500_rule_scp_and_k8s_netpol_under_300ms_p95_and_shadowed_100():
+    bench = _load_bench_module()
+    prover = spe.PolicyProver()
+
+    old_scp, new_scp, id_eq = bench.build_scp_effective_500(False)
+    old_scp_b, new_scp_b, id_b = bench.build_scp_effective_500(True)
+    assert prover.check_scp([old_scp], id_eq, [new_scp])["classification"] == "equivalent"
+
+    scp_eq_ms: list[float] = []
+    scp_bug_ms: list[float] = []
+    for _ in range(21):
+        t0 = time.perf_counter()
+        assert prover.check_scp([old_scp], id_eq, [new_scp])["classification"] == "equivalent"
+        scp_eq_ms.append((time.perf_counter() - t0) * 1000.0)
+
+        t1 = time.perf_counter()
+        vb = prover.check_scp([old_scp_b], id_b, [new_scp_b])
+        scp_bug_ms.append((time.perf_counter() - t1) * 1000.0)
+        assert vb["classification"] == "widened"
+        assert vb["widened_witness"] is not None
+
+    assert _p95(scp_eq_ms) < 300.0, f"500-rule SCP equiv p95={_p95(scp_eq_ms):.1f} ms >= 300 ms"
+    assert _p95(scp_bug_ms) < 300.0, f"500-rule SCP bug p95={_p95(scp_bug_ms):.1f} ms >= 300 ms"
+
+    np_old_eq, np_new_eq = bench.build_k8s_netpol_500(False)
+    np_old_b, np_new_b = bench.build_k8s_netpol_500(True)
+    assert prover.check_k8s(np_old_eq, np_new_eq)["classification"] == "equivalent"
+
+    np_eq_ms: list[float] = []
+    np_bug_ms: list[float] = []
+    for _ in range(21):
+        t0 = time.perf_counter()
+        assert prover.check_k8s(np_old_eq, np_new_eq)["classification"] == "equivalent"
+        np_eq_ms.append((time.perf_counter() - t0) * 1000.0)
+
+        t1 = time.perf_counter()
+        vb = prover.check_k8s(np_old_b, np_new_b)
+        np_bug_ms.append((time.perf_counter() - t1) * 1000.0)
+        assert vb["classification"] == "widened"
+        assert vb["widened_witness"] is not None
+
+    assert _p95(np_eq_ms) < 300.0, f"500-rule K8s NetPol equiv p95={_p95(np_eq_ms):.1f} ms >= 300 ms"
+    assert _p95(np_bug_ms) < 300.0, f"500-rule K8s NetPol bug p95={_p95(np_bug_ms):.1f} ms >= 300 ms"
+
+    sh_pol = bench.build_shadowed_100()
+    sh_rep = prover.detect_shadowed_rules(sh_pol, dialect="cidr")
+    assert sh_rep["total_statements"] == 100
+    assert sh_rep["dead_count"] > 0
+
+
+_BENCH_ROW_PREFIXES = ("| IAM ", "| CIDR ", "| SCP ", "| K8s ", "| Shadowed ")
+
+
 def test_readme_reports_all_bench_py_cases():
     bench_keys = _bench_py_benchmark_keys()
-    assert len(bench_keys) == 6, f"expected 6 benchmark keys in scripts/bench.py, got {bench_keys}"
+    assert len(bench_keys) == 11, f"expected 11 benchmark keys in scripts/bench.py, got {bench_keys}"
 
     readme_lines = (REPO_ROOT / "README.md").read_text(encoding="utf-8").splitlines()
     bench_rows = [
         line for line in readme_lines
-        if line.startswith(("| IAM ", "| CIDR ")) and "ms`" in line
+        if line.startswith(_BENCH_ROW_PREFIXES) and "ms`" in line
     ]
     assert len(bench_rows) == len(bench_keys), (
         f"README.md reports {len(bench_rows)} benchmark rows, but scripts/bench.py defines {len(bench_keys)} cases"
@@ -252,10 +348,10 @@ def test_svg_plates_use_crate_version_not_commit_sha_and_match_readme():
     readme_lines = (REPO_ROOT / "README.md").read_text(encoding="utf-8").splitlines()
     bench_rows = [
         line for line in readme_lines
-        if line.startswith(("| IAM ", "| CIDR ")) and "ms`" in line
+        if line.startswith(_BENCH_ROW_PREFIXES) and "ms`" in line
     ]
-    assert len(bench_rows) == len(bench_keys) == 6, (
-        f"expected 6 README benchmark rows matching scripts/bench.py, got {len(bench_rows)}"
+    assert len(bench_rows) == len(bench_keys) == 11, (
+        f"expected 11 README benchmark rows matching scripts/bench.py, got {len(bench_rows)}"
     )
     expected_numbers: list[tuple[str, str]] = []
     for row in bench_rows:

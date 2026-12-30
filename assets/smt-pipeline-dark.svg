@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 706" width="1120" height="706" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 856" width="1120" height="856" role="img" aria-labelledby="title desc">
   <title id="title">smt-policy-equiv Architecture and Measured 500-Rule CPU Latency (Dark)</title>
-  <desc id="desc">Verification pipeline from AWS IAM, Envoy RBAC, and CIDR ACL parsers through canonical IR, trie-factored RegLan and 128-bit QF_BV compilation, warm Z3 CEGAR proving, and the independent Rust eval_concrete soundness gate, paired with measured n=21 CPU latencies under 300 ms p95.</desc>
+  <desc id="desc">Verification pipeline from AWS IAM, AWS SCP, Envoy RBAC, CIDR ACL, Kubernetes RBAC, and Kubernetes NetworkPolicy parsers through canonical IR, trie-factored RegLan and 128-bit QF_BV compilation, warm Z3 CEGAR proving, witness minimization, dead-rule auditing, and the independent Rust eval_concrete soundness gate, paired with measured n=21 CPU latencies under 300 ms p95.</desc>
   <defs>
     <style>
     /* Bundled Latin WOFF2 fonts (SIL OFL 1.1; see THIRD_PARTY_NOTICES.md) */
@@ -26,8 +26,8 @@
   </defs>
 
   <!-- Cyanotype Night Ground -->
-  <rect width="1120" height="706" fill="#0A1834"/>
-  <rect x="16" y="16" width="1088" height="674" fill="none" stroke="#E9E6DD" stroke-opacity="0.18" stroke-width="1"/>
+  <rect width="1120" height="856" fill="#0A1834"/>
+  <rect x="16" y="16" width="1088" height="824" fill="none" stroke="#E9E6DD" stroke-opacity="0.18" stroke-width="1"/>
 
   <!-- Header -->
   <text x="36" y="46" class="sans ink" font-size="18" font-weight="600" letter-spacing="-0.2">smt-policy-equiv · Decidable SMT-LIB 2.6 Policy Equivalence Pipeline</text>
@@ -40,10 +40,10 @@
   <!-- Stage 1: Frontends -->
   <rect x="36" y="96" width="184" height="122" rx="4" fill="#102348" stroke="#E9E6DD" stroke-opacity="0.28" stroke-width="1.1"/>
   <text x="48" y="116" class="mono accent" font-size="10" font-weight="600">FRONTENDS (FAIL-CLOSED)</text>
-  <text x="48" y="136" class="sans ink" font-size="13" font-weight="600">Multi-Dialect Parsers</text>
-  <text x="48" y="156" class="mono muted" font-size="10.5">· AWS IAM JSON</text>
-  <text x="48" y="172" class="mono muted" font-size="10.5">· Envoy v3 HTTP RBAC</text>
-  <text x="48" y="188" class="mono muted" font-size="10.5">· Stateless CIDR ACLs</text>
+  <text x="48" y="136" class="sans ink" font-size="13" font-weight="600">6-Dialect Parsers</text>
+  <text x="48" y="156" class="mono muted" font-size="9.5">· AWS IAM &amp; Org SCPs</text>
+  <text x="48" y="172" class="mono muted" font-size="9.5">· Envoy RBAC &amp; CIDR ACL</text>
+  <text x="48" y="188" class="mono muted" font-size="9.5">· K8s RBAC &amp; NetPol</text>
   <text x="48" y="206" class="mono alert" font-size="8.2">Unknown ops / ${var} -&gt; exit 2</text>
 
   <!-- Arrow 1->2 -->
@@ -79,7 +79,7 @@
   <text x="708" y="136" class="sans ink" font-size="13" font-weight="600">Two-Level CEGAR</text>
   <text x="708" y="156" class="mono muted" font-size="9">· SAT / QF_BV abstraction</text>
   <text x="708" y="172" class="mono muted" font-size="9">· Unified re.inter+re.comp</text>
-  <text x="708" y="188" class="mono muted" font-size="9">· Minimal-implicant cores</text>
+  <text x="708" y="188" class="mono muted" font-size="9">· Push/pop dead-rule pass</text>
   <text x="708" y="206" class="mono muted" font-size="8.5">Zero C++ FFI (pipe protocol)</text>
 
   <!-- CEGAR feedback loop -->
@@ -97,7 +97,7 @@
   <text x="922" y="165" class="mono muted" font-size="10">Rust evaluator checks</text>
   <text x="922" y="180" class="mono muted" font-size="10">every SAT witness.</text>
   <text x="922" y="199" class="mono alert" font-size="9" font-weight="600">Disagreement -&gt; exit 3</text>
-  <text x="922" y="214" class="mono muted" font-size="8">10,000 fuzz pairs · 0 unsound</text>
+  <text x="922" y="214" class="mono muted" font-size="8">16,000 fuzz pairs · 0 unsound</text>
 
   <!-- Bottom output strip under pipeline -->
   <line x1="342" y1="218" x2="342" y2="270" stroke="#E9E6DD" stroke-opacity="0.30" stroke-width="1" stroke-dasharray="3,3"/>
@@ -110,85 +110,121 @@
   <line x1="36" y1="296" x2="1084" y2="296" stroke="#E9E6DD" stroke-opacity="0.18" stroke-width="1"/>
 
   <!-- Section 2: Measured Benchmark Chart -->
-  <text x="36" y="320" class="mono accent" font-size="11" font-weight="600" letter-spacing="0.8">02 / MEASURED 500-RULE REFACTOR LATENCY (CPU-ONLY · n = 21 WARM RUNS · Z3 5.4.1)</text>
+  <text x="36" y="320" class="mono accent" font-size="11" font-weight="600" letter-spacing="0.8">02 / MEASURED 500-RULE REFACTOR &amp; AUDIT LATENCY (CPU-ONLY · n = 21 WARM RUNS · Z3 5.4.1)</text>
   <text x="1084" y="320" text-anchor="end" class="mono muted" font-size="10">Bar = p50 · Diamond = p95 · Whisker = min–max · GPU: not measured</text>
 
-  <!-- Chart Grid (x=360..885 maps 0..350 ms => 1.5 px/ms) -->
-  <line x1="360" y1="346" x2="360" y2="614" stroke="#E9E6DD" stroke-opacity="0.45" stroke-width="1"/>
-  <line x1="435" y1="346" x2="435" y2="614" stroke="#E9E6DD" stroke-opacity="0.12" stroke-width="1"/>
-  <line x1="510" y1="346" x2="510" y2="614" stroke="#E9E6DD" stroke-opacity="0.12" stroke-width="1"/>
-  <line x1="585" y1="346" x2="585" y2="614" stroke="#E9E6DD" stroke-opacity="0.12" stroke-width="1"/>
-  <line x1="660" y1="346" x2="660" y2="614" stroke="#E9E6DD" stroke-opacity="0.12" stroke-width="1"/>
-  <line x1="735" y1="346" x2="735" y2="614" stroke="#E9E6DD" stroke-opacity="0.12" stroke-width="1"/>
-  <!-- 300 ms target line (x = 360 + 300*1.5 = 810) -->
-  <line x1="810" y1="344" x2="810" y2="614" stroke="#EE5C40" stroke-width="1.5" stroke-dasharray="4,3"/>
-  <text x="810" y="340" text-anchor="middle" class="mono alert" font-size="9.5" font-weight="600">300 ms p95 budget</text>
-  <line x1="885" y1="346" x2="885" y2="614" stroke="#E9E6DD" stroke-opacity="0.12" stroke-width="1"/>
+  <!-- Chart Grid (x=360..860 maps 0..500 ms => 1.0 px/ms) -->
+  <line x1="360" y1="346" x2="360" y2="770" stroke="#E9E6DD" stroke-opacity="0.45" stroke-width="1"/>
+  <line x1="460" y1="346" x2="460" y2="770" stroke="#E9E6DD" stroke-opacity="0.12" stroke-width="1"/>
+  <line x1="560" y1="346" x2="560" y2="770" stroke="#E9E6DD" stroke-opacity="0.12" stroke-width="1"/>
+  <!-- 300 ms target line (x = 360 + 300*1.0 = 660) -->
+  <line x1="660" y1="344" x2="660" y2="770" stroke="#EE5C40" stroke-width="1.5" stroke-dasharray="4,3"/>
+  <text x="660" y="340" text-anchor="middle" class="mono alert" font-size="9.5" font-weight="600">300 ms p95 budget</text>
+  <line x1="760" y1="346" x2="760" y2="770" stroke="#E9E6DD" stroke-opacity="0.12" stroke-width="1"/>
+  <line x1="860" y1="346" x2="860" y2="770" stroke="#E9E6DD" stroke-opacity="0.12" stroke-width="1"/>
 
   <!-- X-axis ticks -->
-  <line x1="360" y1="614" x2="885" y2="614" stroke="#E9E6DD" stroke-opacity="0.45" stroke-width="1"/>
-  <text x="360" y="630" text-anchor="middle" class="mono muted" font-size="10" data-axis-tick="true">0 ms</text>
-  <text x="435" y="630" text-anchor="middle" class="mono muted" font-size="10" data-axis-tick="true">50</text>
-  <text x="510" y="630" text-anchor="middle" class="mono muted" font-size="10" data-axis-tick="true">100</text>
-  <text x="585" y="630" text-anchor="middle" class="mono muted" font-size="10" data-axis-tick="true">150</text>
-  <text x="660" y="630" text-anchor="middle" class="mono muted" font-size="10" data-axis-tick="true">200</text>
-  <text x="735" y="630" text-anchor="middle" class="mono muted" font-size="10" data-axis-tick="true">250</text>
-  <text x="810" y="630" text-anchor="middle" class="mono alert" font-size="10" font-weight="600" data-axis-tick="true">300</text>
-  <text x="885" y="630" text-anchor="middle" class="mono muted" font-size="10" data-axis-tick="true">350 ms</text>
+  <line x1="360" y1="770" x2="860" y2="770" stroke="#E9E6DD" stroke-opacity="0.45" stroke-width="1"/>
+  <text x="360" y="786" text-anchor="middle" class="mono muted" font-size="10" data-axis-tick="true">0 ms</text>
+  <text x="460" y="786" text-anchor="middle" class="mono muted" font-size="10" data-axis-tick="true">100</text>
+  <text x="560" y="786" text-anchor="middle" class="mono muted" font-size="10" data-axis-tick="true">200</text>
+  <text x="660" y="786" text-anchor="middle" class="mono alert" font-size="10" font-weight="600" data-axis-tick="true">300</text>
+  <text x="760" y="786" text-anchor="middle" class="mono muted" font-size="10" data-axis-tick="true">400</text>
+  <text x="860" y="786" text-anchor="middle" class="mono muted" font-size="10" data-axis-tick="true">500 ms</text>
 
-  <!-- Row 1: iam_500_trie_equiv (min=30.12, p50=42.57, p95=52.24, max=56.88) -->
-  <text x="36" y="368" class="sans ink" font-size="12" font-weight="600">IAM 500-Rule Trie Refactor (Equiv)</text>
-  <text x="36" y="382" class="mono muted" font-size="9.5">500 -&gt; 5 regional trie refactor · CEGAR UNSAT</text>
-  <rect x="360" y="358" width="63.9" height="18" fill="#5D92F5" rx="2"/>
-  <line x1="405.2" y1="367" x2="445.3" y2="367" stroke="#E9E6DD" stroke-width="1.5"/>
-  <polygon points="438.4,362 443.4,367 438.4,372 433.4,367" fill="#EE5C40"/>
-  <text x="1084" y="371" text-anchor="end" class="mono ink" font-size="10.5">p50  42.57 · p95  52.24 ms</text>
+  <!-- Row 1: IAM 500-Rule Trie Refactor (Equiv) (min=36.15, p50=47.16, p95=63.44, max=103.99) -->
+  <text x="36" y="366" class="sans ink" font-size="11.5" font-weight="600">IAM 500-Rule Trie Refactor (Equiv)</text>
+  <text x="36" y="379" class="mono muted" font-size="9">500 -&gt; 5 regional trie refactor · CEGAR UNSAT</text>
+  <rect x="360" y="357" width="47.2" height="16" fill="#5D92F5" rx="2"/>
+  <line x1="396.1" y1="365" x2="464.0" y2="365" stroke="#E9E6DD" stroke-width="1.4"/>
+  <polygon points="423.4,360.5 427.9,365 423.4,369.5 418.9,365" fill="#EE5C40"/>
+  <text x="1084" y="368.5" text-anchor="end" class="mono ink" font-size="10">p50  47.16 · p95  63.44 ms</text>
 
-  <!-- Row 2: iam_500_trie_bug (min=30.15, p50=40.07, p95=47.36, max=48.05) -->
-  <text x="36" y="411" class="sans ink" font-size="12" font-weight="600">IAM 500-Rule Trie Refactor (Rule-499 Bug)</text>
-  <text x="36" y="425" class="mono muted" font-size="9.5">500 -&gt; 5 regional trie · SAT witness + eval_concrete</text>
-  <rect x="360" y="401" width="60.1" height="18" fill="#5D92F5" rx="2"/>
-  <line x1="405.2" y1="410" x2="432.1" y2="410" stroke="#E9E6DD" stroke-width="1.5"/>
-  <polygon points="431.0,405 436.0,410 431.0,415 426.0,410" fill="#EE5C40"/>
-  <text x="1084" y="414" text-anchor="end" class="mono ink" font-size="10.5">p50  40.07 · p95  47.36 ms</text>
+  <!-- Row 2: IAM 500-Rule Trie Refactor (Rule-499 Bug) (min=35.38, p50=47.30, p95=63.33, max=100.05) -->
+  <text x="36" y="404" class="sans ink" font-size="11.5" font-weight="600">IAM 500-Rule Trie Refactor (Rule-499 Bug)</text>
+  <text x="36" y="417" class="mono muted" font-size="9">500 -&gt; 5 regional trie · SAT witness + eval_concrete</text>
+  <rect x="360" y="395" width="47.3" height="16" fill="#5D92F5" rx="2"/>
+  <line x1="395.4" y1="403" x2="460.1" y2="403" stroke="#E9E6DD" stroke-width="1.4"/>
+  <polygon points="423.3,398.5 427.8,403 423.3,407.5 418.8,403" fill="#EE5C40"/>
+  <text x="1084" y="406.5" text-anchor="end" class="mono ink" font-size="10">p50  47.30 · p95  63.33 ms</text>
 
-  <!-- Row 3: iam_cidr_500_split_equiv (min=19.48, p50=23.79, p95=26.18, max=26.37) -->
-  <text x="36" y="454" class="sans ink" font-size="12" font-weight="600">IAM + CIDR 500-Rule /24-&gt;2×/25 Split (Equiv)</text>
-  <text x="36" y="468" class="mono muted" font-size="9.5">500-rule /24 -&gt; 2×/25 split · CEGAR UNSAT</text>
-  <rect x="360" y="444" width="35.7" height="18" fill="#5D92F5" rx="2"/>
-  <line x1="389.2" y1="453" x2="399.6" y2="453" stroke="#E9E6DD" stroke-width="1.5"/>
-  <polygon points="399.3,448 404.3,453 399.3,458 394.3,453" fill="#EE5C40"/>
-  <text x="1084" y="457" text-anchor="end" class="mono ink" font-size="10.5">p50  23.79 · p95  26.18 ms</text>
+  <!-- Row 3: IAM + CIDR 500-Rule /24-&gt;2×/25 Split (Equiv) (min=17.30, p50=19.66, p95=26.54, max=26.74) -->
+  <text x="36" y="442" class="sans ink" font-size="11.5" font-weight="600">IAM + CIDR 500-Rule /24-&gt;2×/25 Split (Equiv)</text>
+  <text x="36" y="455" class="mono muted" font-size="9">500-rule /24 -&gt; 2×/25 split · CEGAR UNSAT</text>
+  <rect x="360" y="433" width="19.7" height="16" fill="#5D92F5" rx="2"/>
+  <line x1="377.3" y1="441" x2="386.7" y2="441" stroke="#E9E6DD" stroke-width="1.4"/>
+  <polygon points="386.5,436.5 391.0,441 386.5,445.5 382.0,441" fill="#EE5C40"/>
+  <text x="1084" y="444.5" text-anchor="end" class="mono ink" font-size="10">p50  19.66 · p95  26.54 ms</text>
 
-  <!-- Row 4: iam_cidr_500_split_bug (min=27.12, p50=34.39, p95=40.49, max=44.58) -->
-  <text x="36" y="497" class="sans ink" font-size="12" font-weight="600">IAM + CIDR 500-Rule /24-&gt;2×/25 Split (Bug)</text>
-  <text x="36" y="511" class="mono muted" font-size="9.5">Subtle rule-499 prefix leak · SAT witness</text>
-  <rect x="360" y="487" width="51.6" height="18" fill="#5D92F5" rx="2"/>
-  <line x1="400.7" y1="496" x2="426.9" y2="496" stroke="#E9E6DD" stroke-width="1.5"/>
-  <polygon points="420.7,491 425.7,496 420.7,501 415.7,496" fill="#EE5C40"/>
-  <text x="1084" y="500" text-anchor="end" class="mono ink" font-size="10.5">p50  34.39 · p95  40.49 ms</text>
+  <!-- Row 4: IAM + CIDR 500-Rule /24-&gt;2×/25 Split (Bug) (min=34.61, p50=44.92, p95=52.31, max=52.66) -->
+  <text x="36" y="480" class="sans ink" font-size="11.5" font-weight="600">IAM + CIDR 500-Rule /24-&gt;2×/25 Split (Bug)</text>
+  <text x="36" y="493" class="mono muted" font-size="9">Subtle rule-499 prefix leak · SAT witness</text>
+  <rect x="360" y="471" width="44.9" height="16" fill="#5D92F5" rx="2"/>
+  <line x1="394.6" y1="479" x2="412.7" y2="479" stroke="#E9E6DD" stroke-width="1.4"/>
+  <polygon points="412.3,474.5 416.8,479 412.3,483.5 407.8,479" fill="#EE5C40"/>
+  <text x="1084" y="482.5" text-anchor="end" class="mono ink" font-size="10">p50  44.92 · p95  52.31 ms</text>
 
-  <!-- Row 5: cidr_500_first_match_equiv (min=25.45, p50=32.92, p95=37.67, max=39.29) -->
-  <text x="36" y="540" class="sans ink" font-size="12" font-weight="600">CIDR 500-Rule First-Match /24-&gt;2×/25 Split (Equiv)</text>
-  <text x="36" y="554" class="mono muted" font-size="9.5">500-rule first-match /24 -&gt; 2×/25 split · QF_BV UNSAT</text>
-  <rect x="360" y="530" width="49.4" height="18" fill="#5D92F5" rx="2"/>
-  <line x1="398.2" y1="539" x2="418.9" y2="539" stroke="#E9E6DD" stroke-width="1.5"/>
-  <polygon points="416.5,534 421.5,539 416.5,544 411.5,539" fill="#EE5C40"/>
-  <text x="1084" y="543" text-anchor="end" class="mono ink" font-size="10.5">p50  32.92 · p95  37.67 ms</text>
+  <!-- Row 5: CIDR 500-Rule First-Match /24-&gt;2×/25 Split (Equiv) (min=34.21, p50=47.53, p95=48.94, max=51.81) -->
+  <text x="36" y="518" class="sans ink" font-size="11.5" font-weight="600">CIDR 500-Rule First-Match /24-&gt;2×/25 Split (Equiv)</text>
+  <text x="36" y="531" class="mono muted" font-size="9">500-rule first-match /24 -&gt; 2×/25 split · QF_BV UNSAT</text>
+  <rect x="360" y="509" width="47.5" height="16" fill="#5D92F5" rx="2"/>
+  <line x1="394.2" y1="517" x2="411.8" y2="517" stroke="#E9E6DD" stroke-width="1.4"/>
+  <polygon points="408.9,512.5 413.4,517 408.9,521.5 404.4,517" fill="#EE5C40"/>
+  <text x="1084" y="520.5" text-anchor="end" class="mono ink" font-size="10">p50  47.53 · p95  48.94 ms</text>
 
-  <!-- Row 6: cidr_500_first_match_bug (min=56.71, p50=70.26, p95=85.74, max=94.84) -->
-  <text x="36" y="583" class="sans ink" font-size="12" font-weight="600">CIDR 500-Rule First-Match /24-&gt;2×/25 Split (Bug)</text>
-  <text x="36" y="597" class="mono muted" font-size="9.5">500-rule first-match /24 -&gt; 2×/25 split · SAT witness</text>
-  <rect x="360" y="573" width="105.4" height="18" fill="#5D92F5" rx="2"/>
-  <line x1="445.1" y1="582" x2="502.3" y2="582" stroke="#E9E6DD" stroke-width="1.5"/>
-  <polygon points="488.6,577 493.6,582 488.6,587 483.6,582" fill="#EE5C40"/>
-  <text x="1084" y="586" text-anchor="end" class="mono ink" font-size="10.5">p50  70.26 · p95  85.74 ms</text>
+  <!-- Row 6: CIDR 500-Rule First-Match /24-&gt;2×/25 Split (Bug) (min=79.11, p50=101.53, p95=112.06, max=113.56) -->
+  <text x="36" y="556" class="sans ink" font-size="11.5" font-weight="600">CIDR 500-Rule First-Match /24-&gt;2×/25 Split (Bug)</text>
+  <text x="36" y="569" class="mono muted" font-size="9">500-rule first-match /24 -&gt; 2×/25 split · SAT witness</text>
+  <rect x="360" y="547" width="101.5" height="16" fill="#5D92F5" rx="2"/>
+  <line x1="439.1" y1="555" x2="473.6" y2="555" stroke="#E9E6DD" stroke-width="1.4"/>
+  <polygon points="472.1,550.5 476.6,555 472.1,559.5 467.6,555" fill="#EE5C40"/>
+  <text x="1084" y="558.5" text-anchor="end" class="mono ink" font-size="10">p50 101.53 · p95 112.06 ms</text>
+
+  <!-- Row 7: SCP 500-Rule Effective /24-&gt;2×/25 Split (Equiv) (min=23.89, p50=33.55, p95=43.02, max=44.80) -->
+  <text x="36" y="594" class="sans ink" font-size="11.5" font-weight="600">SCP 500-Rule Effective /24-&gt;2×/25 Split (Equiv)</text>
+  <text x="36" y="607" class="mono muted" font-size="9">500-rule SCP intersection · diff_classify UNSAT</text>
+  <rect x="360" y="585" width="33.5" height="16" fill="#5D92F5" rx="2"/>
+  <line x1="383.9" y1="593" x2="404.8" y2="593" stroke="#E9E6DD" stroke-width="1.4"/>
+  <polygon points="403.0,588.5 407.5,593 403.0,597.5 398.5,593" fill="#EE5C40"/>
+  <text x="1084" y="596.5" text-anchor="end" class="mono ink" font-size="10">p50  33.55 · p95  43.02 ms</text>
+
+  <!-- Row 8: SCP 500-Rule Effective /24-&gt;2×/25 Split (Bug) (min=91.96, p50=116.71, p95=214.94, max=220.78) -->
+  <text x="36" y="632" class="sans ink" font-size="11.5" font-weight="600">SCP 500-Rule Effective /24-&gt;2×/25 Split (Bug)</text>
+  <text x="36" y="645" class="mono muted" font-size="9">500-rule SCP diff_classify · minimized witness</text>
+  <rect x="360" y="623" width="116.7" height="16" fill="#5D92F5" rx="2"/>
+  <line x1="452.0" y1="631" x2="580.8" y2="631" stroke="#E9E6DD" stroke-width="1.4"/>
+  <polygon points="574.9,626.5 579.4,631 574.9,635.5 570.4,631" fill="#EE5C40"/>
+  <text x="1084" y="634.5" text-anchor="end" class="mono ink" font-size="10">p50 116.71 · p95 214.94 ms</text>
+
+  <!-- Row 9: K8s NetPol 500-Rule /24-&gt;2×/25 Split (Equiv) (min=35.80, p50=43.61, p95=49.05, max=49.95) -->
+  <text x="36" y="670" class="sans ink" font-size="11.5" font-weight="600">K8s NetPol 500-Rule /24-&gt;2×/25 Split (Equiv)</text>
+  <text x="36" y="683" class="mono muted" font-size="9">500-rule NetworkPolicy · diff_classify UNSAT</text>
+  <rect x="360" y="661" width="43.6" height="16" fill="#5D92F5" rx="2"/>
+  <line x1="395.8" y1="669" x2="409.9" y2="669" stroke="#E9E6DD" stroke-width="1.4"/>
+  <polygon points="409.1,664.5 413.6,669 409.1,673.5 404.6,669" fill="#EE5C40"/>
+  <text x="1084" y="672.5" text-anchor="end" class="mono ink" font-size="10">p50  43.61 · p95  49.05 ms</text>
+
+  <!-- Row 10: K8s NetPol 500-Rule /24-&gt;2×/25 Split (Bug) (min=80.32, p50=96.70, p95=116.95, max=123.76) -->
+  <text x="36" y="708" class="sans ink" font-size="11.5" font-weight="600">K8s NetPol 500-Rule /24-&gt;2×/25 Split (Bug)</text>
+  <text x="36" y="721" class="mono muted" font-size="9">500-rule NetworkPolicy diff_classify · minimized witness</text>
+  <rect x="360" y="699" width="96.7" height="16" fill="#5D92F5" rx="2"/>
+  <line x1="440.3" y1="707" x2="483.8" y2="707" stroke="#E9E6DD" stroke-width="1.4"/>
+  <polygon points="476.9,702.5 481.4,707 476.9,711.5 472.4,707" fill="#EE5C40"/>
+  <text x="1084" y="710.5" text-anchor="end" class="mono ink" font-size="10">p50  96.70 · p95 116.95 ms</text>
+
+  <!-- Row 11: Shadowed 100-Rule First-Match Audit (20 Dead) (min=79.45, p50=104.33, p95=246.65, max=498.27) -->
+  <text x="36" y="746" class="sans ink" font-size="11.5" font-weight="600">Shadowed 100-Rule First-Match Audit (20 Dead)</text>
+  <text x="36" y="759" class="mono muted" font-size="9">100-rule incremental push/pop · POL101..POL106</text>
+  <rect x="360" y="737" width="104.3" height="16" fill="#5D92F5" rx="2"/>
+  <line x1="439.4" y1="745" x2="858.3" y2="745" stroke="#E9E6DD" stroke-width="1.4"/>
+  <polygon points="606.6,740.5 611.1,745 606.6,749.5 602.1,745" fill="#EE5C40"/>
+  <text x="1084" y="748.5" text-anchor="end" class="mono ink" font-size="10">p50 104.33 · p95 246.65 ms</text>
 
   <!-- Baseline comparison note -->
-  <text x="36" y="649" class="mono muted" font-size="10">Baseline (scripts/bench.py --include-baseline): naive str.in_re + bvand takes 50.13 ms (50 statements) and 2,362.57 ms (500 statements) on Linux x86_64.</text>
+  <text x="36" y="806" class="mono muted" font-size="10">Baseline (scripts/bench.py --include-baseline): naive str.in_re + bvand takes 85.67 ms (50 statements) and 4,112.54 ms (500 statements) on Linux x86_64.</text>
 
   <!-- Title Block Footer -->
-  <line x1="36" y1="664" x2="1084" y2="664" stroke="#E9E6DD" stroke-opacity="0.18" stroke-width="1"/>
-  <text x="36" y="681" class="mono muted" font-size="9.5">PROJECT: SMT-POLICY-EQUIV · v0.1.0 · DEC 2026 · MIT LICENSE</text>
-  <text x="1084" y="681" text-anchor="end" class="mono muted" font-size="9.5">DRAWN P.E.B.</text>
+  <line x1="36" y1="820" x2="1084" y2="820" stroke="#E9E6DD" stroke-opacity="0.18" stroke-width="1"/>
+  <text x="36" y="837" class="mono muted" font-size="9.5">PROJECT: SMT-POLICY-EQUIV · v0.2.0 · DEC 2026 · MIT LICENSE</text>
+  <text x="1084" y="837" text-anchor="end" class="mono muted" font-size="9.5">DRAWN P.E.B.</text>
 </svg>

@@ -20,6 +20,7 @@ Runs the full verification suite:
 
 By default, missing prerequisites fail non-zero. Pass --allow-partial to skip
 unavailable environment-bound legs (prints PARTIAL CHECKS PASSED).
+Set Z3_SHA256=<hex> to enforce SHA-256 verification of the resolved Z3 binary.
 EOF
       exit 0
       ;;
@@ -48,7 +49,9 @@ require_or_skip() {
   fi
 }
 
-if ! command -v cargo >/dev/null 2>&1; then
+if command -v cargo >/dev/null 2>&1; then
+  :
+else
   echo "[verify] ERROR: cargo not found" >&2
   exit 1
 fi
@@ -77,7 +80,20 @@ fi
 
 Z3_OK=0
 if [ -n "${Z3_CMD}" ] && "${Z3_CMD}" --version >/dev/null 2>&1; then
-  Z3_OK=1
+  if [ -n "${Z3_SHA256:-}" ]; then
+    Z3_RESOLVED="${Z3_CMD}"
+    if [ ! -f "${Z3_RESOLVED}" ]; then
+      Z3_RESOLVED="$(command -v "${Z3_CMD}" 2>/dev/null || true)"
+    fi
+    if [ -n "${Z3_RESOLVED}" ] && printf '%s  %s\n' "${Z3_SHA256}" "${Z3_RESOLVED}" | sha256sum --strict -c - >/dev/null 2>&1; then
+      Z3_OK=1
+    else
+      echo "[verify] ERROR: Z3 binary SHA-256 mismatch against Z3_SHA256=${Z3_SHA256}" >&2
+      exit 1
+    fi
+  else
+    Z3_OK=1
+  fi
 fi
 
 if [ "${Z3_OK}" -eq 1 ]; then
@@ -102,12 +118,20 @@ else
   if [ ! -x "${ROOT}/.venv/bin/maturin" ] || [ ! -x "${ROOT}/.venv/bin/pytest" ]; then
     if command -v uv >/dev/null 2>&1; then
       echo "[verify] provisioning .venv via uv (Python >=3.12)"
-      uv venv --python ">=3.12" "${ROOT}/.venv"
-      uv pip install --python "${ROOT}/.venv/bin/python" -r "${ROOT}/requirements-dev.txt"
+      if uv venv --python ">=3.12" "${ROOT}/.venv" && uv pip install --python "${ROOT}/.venv/bin/python" -r "${ROOT}/requirements-dev.txt"; then
+        :
+      else
+        echo "[verify] WARN: uv .venv provisioning failed" >&2
+        rm -rf "${ROOT}/.venv"
+      fi
     elif command -v python3 >/dev/null 2>&1; then
       echo "[verify] provisioning .venv via python3 -m venv"
-      python3 -m venv "${ROOT}/.venv"
-      "${ROOT}/.venv/bin/pip" install --no-cache-dir -r "${ROOT}/requirements-dev.txt"
+      if python3 -m venv "${ROOT}/.venv" && "${ROOT}/.venv/bin/pip" install --no-cache-dir -r "${ROOT}/requirements-dev.txt"; then
+        :
+      else
+        echo "[verify] WARN: python3 .venv provisioning failed" >&2
+        rm -rf "${ROOT}/.venv"
+      fi
     fi
   fi
 

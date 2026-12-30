@@ -1,6 +1,31 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+OFFLINE=0
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --offline)
+      OFFLINE=1
+      shift
+      ;;
+    -h|--help)
+      cat <<'EOF'
+Usage: ./scripts/security.sh [--offline] [-h|--help]
+
+Runs SHA-256-pinned secret scanning (gitleaks dir + git), RustSec audit
+(cargo-audit), and strict Python dependency audit (pip-audit).
+Pass --offline to use only pre-cached binaries and local advisory databases
+without outbound network requests.
+EOF
+      exit 0
+      ;;
+    *)
+      echo "[security] ERROR: unknown argument: $1" >&2
+      exit 2
+      ;;
+  esac
+done
+
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${ROOT}"
 
@@ -32,6 +57,10 @@ ensure_gitleaks() {
   if bin_hash_matches "${bin}" "${GITLEAKS_BIN_SHA}"; then
     return 0
   fi
+  if [ "${OFFLINE}" -eq 1 ]; then
+    echo "[security] ERROR: cached pinned gitleaks binary missing at ${bin} in --offline mode" >&2
+    return 1
+  fi
   local tmp
   tmp="$(mktemp -d)"
   TMP_DIRS+=("${tmp}")
@@ -40,7 +69,10 @@ ensure_gitleaks() {
   printf '%s  %s\n' "${GITLEAKS_SHA}" "${tmp}/gitleaks.tgz" | sha256sum --strict -c - >/dev/null
   local member
   member="$(tar -tzf "${tmp}/gitleaks.tgz" | grep -E '(^|/)gitleaks$' | head -n 1)"
-  [ -n "${member}" ] || { echo "gitleaks binary not found in archive" >&2; return 1; }
+  if [ -z "${member}" ]; then
+    echo "gitleaks binary not found in archive" >&2
+    return 1
+  fi
   tar -xzf "${tmp}/gitleaks.tgz" -O "${member}" > "${tmp}/gitleaks"
   chmod +x "${tmp}/gitleaks"
   bin_hash_matches "${tmp}/gitleaks" "${GITLEAKS_BIN_SHA}"
@@ -52,6 +84,10 @@ ensure_cargo_audit() {
   if bin_hash_matches "${bin}" "${CARGO_AUDIT_BIN_SHA}"; then
     return 0
   fi
+  if [ "${OFFLINE}" -eq 1 ]; then
+    echo "[security] ERROR: cached pinned cargo-audit binary missing at ${bin} in --offline mode" >&2
+    return 1
+  fi
   local tmp
   tmp="$(mktemp -d)"
   TMP_DIRS+=("${tmp}")
@@ -60,7 +96,10 @@ ensure_cargo_audit() {
   printf '%s  %s\n' "${CARGO_AUDIT_SHA}" "${tmp}/cargo-audit.tgz" | sha256sum --strict -c - >/dev/null
   local member
   member="$(tar -tzf "${tmp}/cargo-audit.tgz" | grep -E '(^|/)cargo-audit$' | head -n 1)"
-  [ -n "${member}" ] || { echo "cargo-audit binary not found in archive" >&2; return 1; }
+  if [ -z "${member}" ]; then
+    echo "cargo-audit binary not found in archive" >&2
+    return 1
+  fi
   tar -xzf "${tmp}/cargo-audit.tgz" -O "${member}" > "${tmp}/cargo-audit"
   chmod +x "${tmp}/cargo-audit"
   bin_hash_matches "${tmp}/cargo-audit" "${CARGO_AUDIT_BIN_SHA}"
@@ -76,9 +115,18 @@ gitleaks dir --redact --exit-code 1 --no-banner .
 gitleaks git --redact --exit-code 1 --no-banner .
 
 echo "[security] RustSec dependency audit (cargo-audit)"
-cargo-audit audit
+if [ "${OFFLINE}" -eq 1 ]; then
+  cargo-audit audit --no-fetch
+else
+  cargo-audit audit
+fi
 
 echo "[security] Python dependency audit (pip-audit)"
+if [ "${OFFLINE}" -eq 1 ]; then
+  echo "[security] WARN: skipping network-bound pip-audit in --offline mode" >&2
+  echo "[security] OFFLINE CHECKS PASSED"
+  exit 0
+fi
 if command -v uv >/dev/null 2>&1 && command -v uvx >/dev/null 2>&1; then
   audit_tmp="$(mktemp -d)"
   TMP_DIRS+=("${audit_tmp}")

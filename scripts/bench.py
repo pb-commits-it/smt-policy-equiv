@@ -156,6 +156,128 @@ def build_cidr_acl_500(inject_bug: bool) -> tuple[str, str]:
     )
 
 
+def build_scp_effective_500(inject_bug: bool) -> tuple[str, str, str]:
+    """500-statement AWS SCP effective intersection (/24 -> 2x/25 deny split) with identity policy."""
+    old_stmts: list[dict[str, Any]] = [
+        {"Sid": "FullAWSAccess", "Effect": "Allow", "Action": "*", "Resource": "*"}
+    ]
+    new_stmts: list[dict[str, Any]] = [
+        {"Sid": "FullAWSAccess", "Effect": "Allow", "Action": "*", "Resource": "*"}
+    ]
+    for i in range(250):
+        octet = i & 0xFF
+        res_ok = f"arn:aws:s3:::tenant-{i:03d}/secret/*"
+        old_stmts.append({
+            "Sid": f"DenyOld{i:03d}",
+            "Effect": "Deny",
+            "Action": "s3:GetObject",
+            "Resource": res_ok,
+            "Condition": {"IpAddress": {"aws:SourceIp": f"169.254.{octet}.0/24"}},
+        })
+        new_stmts.append({
+            "Sid": f"DenyNew{i:03d}A",
+            "Effect": "Deny",
+            "Action": "s3:GetObject",
+            "Resource": res_ok,
+            "Condition": {"IpAddress": {"aws:SourceIp": f"169.254.{octet}.0/25"}},
+        })
+        res_b = f"arn:aws:s3:::tenant-{i:03d}/secret/sub/*" if (inject_bug and i == 249) else res_ok
+        new_stmts.append({
+            "Sid": f"DenyNew{i:03d}B",
+            "Effect": "Deny",
+            "Action": "s3:GetObject",
+            "Resource": res_b,
+            "Condition": {"IpAddress": {"aws:SourceIp": f"169.254.{octet}.128/25"}},
+        })
+    identity = json.dumps({
+        "Version": "2012-10-17",
+        "Statement": [
+            {
+                "Sid": "AppTenantRead",
+                "Effect": "Allow",
+                "Action": "s3:GetObject",
+                "Resource": "*",
+            }
+        ],
+    })
+    return (
+        json.dumps({"Version": "2012-10-17", "Statement": old_stmts}),
+        json.dumps({"Version": "2012-10-17", "Statement": new_stmts}),
+        identity,
+    )
+
+
+def build_k8s_netpol_500(inject_bug: bool) -> tuple[str, str]:
+    """500-rule Kubernetes NetworkPolicy ingress CIDR /24 -> 2x/25 split refactor."""
+    old_ingress: list[dict[str, Any]] = []
+    new_ingress: list[dict[str, Any]] = []
+    for i in range(250):
+        octet = i & 0xFF
+        old_ingress.append({
+            "from": [{"ipBlock": {"cidr": f"169.254.{octet}.0/24"}}],
+            "ports": [{"protocol": "TCP", "port": 443}],
+        })
+        new_ingress.append({
+            "from": [{"ipBlock": {"cidr": f"169.254.{octet}.0/25"}}],
+            "ports": [{"protocol": "TCP", "port": 443}],
+        })
+        port_b: dict[str, Any] = (
+            {"protocol": "TCP", "port": 443, "endPort": 8443}
+            if (inject_bug and i == 249)
+            else {"protocol": "TCP", "port": 443}
+        )
+        new_ingress.append({
+            "from": [{"ipBlock": {"cidr": f"169.254.{octet}.128/25"}}],
+            "ports": [port_b],
+        })
+    base_meta = {"name": "gw-ingress-500", "namespace": "prod"}
+    pod_sel = {"matchLabels": {"app": "ingress-gw"}}
+    return (
+        json.dumps({
+            "apiVersion": "networking.k8s.io/v1",
+            "kind": "NetworkPolicy",
+            "metadata": base_meta,
+            "spec": {"podSelector": pod_sel, "policyTypes": ["Ingress"], "ingress": old_ingress},
+        }),
+        json.dumps({
+            "apiVersion": "networking.k8s.io/v1",
+            "kind": "NetworkPolicy",
+            "metadata": base_meta,
+            "spec": {"podSelector": pod_sel, "policyTypes": ["Ingress"], "ingress": new_ingress},
+        }),
+    )
+
+
+def build_shadowed_100() -> str:
+    """100-rule first-match CIDR policy containing 10 shadowed host rules and 10 redundant denies."""
+    rules: list[dict[str, Any]] = []
+    for i in range(80):
+        rules.append({
+            "id": f"allow_net_{i:02d}",
+            "action": "allow",
+            "cidr": f"169.254.{i}.0/24",
+            "port": 443,
+            "proto": "tcp",
+        })
+    for i in range(10):
+        rules.append({
+            "id": f"shadowed_host_{i:02d}",
+            "action": "deny",
+            "cidr": f"169.254.{i}.5/32",
+            "port": 443,
+            "proto": "tcp",
+        })
+    for i in range(10):
+        rules.append({
+            "id": f"redundant_default_deny_{i:02d}",
+            "action": "deny",
+            "cidr": f"169.254.{200 + i}.0/24",
+            "port": 80,
+            "proto": "tcp",
+        })
+    return json.dumps({"mode": "first_match", "default_action": "deny", "rules": rules})
+
+
 def _smt_quote(s: str) -> str:
     return '"' + s.replace('"', '""') + '"'
 
@@ -320,6 +442,42 @@ def bench_case(prover: spe.PolicyProver, dialect: str, old_s: str, new_s: str, n
     return stats
 
 
+def bench_scp_classify(prover: spe.PolicyProver, old_scp: str, new_scp: str, identity: str, n: int = 21) -> dict[str, Any]:
+    v = prover.check_scp([old_scp], identity, [new_scp])
+    samples = []
+    for _ in range(n):
+        t0 = time.perf_counter()
+        v = prover.check_scp([old_scp], identity, [new_scp])
+        samples.append((time.perf_counter() - t0) * 1000.0)
+    stats = summarize(samples)
+    stats["classification"] = v["classification"]
+    return stats
+
+
+def bench_k8s_classify(prover: spe.PolicyProver, old_m: str, new_m: str, n: int = 21) -> dict[str, Any]:
+    v = prover.check_k8s(old_m, new_m, kind="netpol")
+    samples = []
+    for _ in range(n):
+        t0 = time.perf_counter()
+        v = prover.check_k8s(old_m, new_m, kind="netpol")
+        samples.append((time.perf_counter() - t0) * 1000.0)
+    stats = summarize(samples)
+    stats["classification"] = v["classification"]
+    return stats
+
+
+def bench_shadowed(prover: spe.PolicyProver, policy_s: str, dialect: str, n: int = 21) -> dict[str, Any]:
+    v = prover.detect_shadowed_rules(policy_s, dialect=dialect)
+    samples = []
+    for _ in range(n):
+        t0 = time.perf_counter()
+        v = prover.detect_shadowed_rules(policy_s, dialect=dialect)
+        samples.append((time.perf_counter() - t0) * 1000.0)
+    stats = summarize(samples)
+    stats["dead_count"] = v["dead_count"]
+    return stats
+
+
 def _git_head_sha() -> str:
     try:
         return subprocess.check_output(["git", "rev-parse", "HEAD"], text=True, stderr=subprocess.DEVNULL).strip()
@@ -359,6 +517,11 @@ def main(argv: list[str] | None = None) -> int:
             "iam_cidr_500_split_bug": bench_case(prover, "iam", *build_iam_cidr_split_500(True)),
             "cidr_500_first_match_equiv": bench_case(prover, "cidr", *build_cidr_acl_500(False)),
             "cidr_500_first_match_bug": bench_case(prover, "cidr", *build_cidr_acl_500(True)),
+            "scp_500_effective_equiv": bench_scp_classify(prover, *build_scp_effective_500(False)),
+            "scp_500_effective_bug": bench_scp_classify(prover, *build_scp_effective_500(True)),
+            "k8s_netpol_500_cidr_equiv": bench_k8s_classify(prover, *build_k8s_netpol_500(False)),
+            "k8s_netpol_500_cidr_bug": bench_k8s_classify(prover, *build_k8s_netpol_500(True)),
+            "shadowed_100_rules_audit": bench_shadowed(prover, build_shadowed_100(), "cidr"),
         },
         "trophies": {},
     }
@@ -371,18 +534,45 @@ def main(argv: list[str] | None = None) -> int:
 
     trophy_root = pathlib.Path("tests/trophy_regressions")
     for case_dir in sorted(p for p in trophy_root.iterdir() if p.is_dir()):
-        dialect = "envoy" if "envoy" in case_dir.name else ("cidr" if "cidr" in case_dir.name else "iam")
         old_txt = (case_dir / "old.json").read_text(encoding="utf-8")
         new_txt = (case_dir / "new.json").read_text(encoding="utf-8")
-        t0 = time.perf_counter()
-        v = prover.diff_policies(old_txt, new_txt, dialect=dialect)
-        dt = (time.perf_counter() - t0) * 1000.0
-        results["trophies"][case_dir.name] = {
-            "dialect": dialect,
-            "ms": round(dt, 2),
-            "status": v["status"],
-            "escalation": v.get("escalation"),
-        }
+        if "_scp_" in case_dir.name:
+            dialect = "scp"
+            id_txt = (case_dir / "identity.json").read_text(encoding="utf-8")
+            t0 = time.perf_counter()
+            v = prover.check_scp([old_txt], id_txt, [new_txt])
+            dt = (time.perf_counter() - t0) * 1000.0
+            results["trophies"][case_dir.name] = {
+                "dialect": dialect,
+                "ms": round(dt, 2),
+                "classification": v["classification"],
+                "widened_witness": v.get("widened_witness"),
+                "narrowed_witness": v.get("narrowed_witness"),
+            }
+        elif "_k8s_" in case_dir.name:
+            dialect = "k8s-rbac" if "rbac" in case_dir.name else "k8s-netpol"
+            t0 = time.perf_counter()
+            v = prover.check_k8s(old_txt, new_txt, kind="auto")
+            dt = (time.perf_counter() - t0) * 1000.0
+            results["trophies"][case_dir.name] = {
+                "dialect": dialect,
+                "ms": round(dt, 2),
+                "classification": v["classification"],
+                "widened_witness": v.get("widened_witness"),
+                "narrowed_witness": v.get("narrowed_witness"),
+            }
+        else:
+            dialect = "envoy" if "envoy" in case_dir.name else ("cidr" if "cidr" in case_dir.name else "iam")
+            t0 = time.perf_counter()
+            v = prover.diff_classify(old_txt, new_txt, dialect=dialect)
+            dt = (time.perf_counter() - t0) * 1000.0
+            results["trophies"][case_dir.name] = {
+                "dialect": dialect,
+                "ms": round(dt, 2),
+                "classification": v["classification"],
+                "widened_witness": v.get("widened_witness"),
+                "narrowed_witness": v.get("narrowed_witness"),
+            }
 
     print(json.dumps(results, indent=2))
     return 0
