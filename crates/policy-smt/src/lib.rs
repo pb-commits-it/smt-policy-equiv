@@ -10,7 +10,9 @@ pub mod lower;
 pub mod lower_ctx;
 pub mod model_decode;
 pub mod reglan_oracle;
+pub mod sarif;
 pub mod sexpr;
+pub mod shadow;
 pub mod solver;
 pub mod trie_re;
 pub mod types;
@@ -19,8 +21,11 @@ pub mod z3_proc;
 
 pub use error::SmtError;
 pub use lower::{emit_diff_smtlib2, emit_subsumes_smtlib2, CompiledPair, CompiledSingle};
-pub use solver::{audit_policy, check_subsumes, diff_classify, diff_policies, Z3Solver};
+pub use sarif::{audit_to_sarif, diff_classify_to_sarif, diff_to_sarif, shadow_report_to_sarif};
+pub use solver::{
+    audit_policy, check_subsumes, detect_shadowed_rules, diff_classify, diff_policies, Z3Solver,
+};
 pub use types::{
     AuditFinding, AuditFindingKind, Counterexample, DeltaClassification, DiffClassificationReport,
-    DiffVerdict, MinimalWitness, SubsumesVerdict,
+    DiffVerdict, MinimalWitness, ShadowKind, ShadowReport, ShadowedRuleDiagnostic, SubsumesVerdict,
 };

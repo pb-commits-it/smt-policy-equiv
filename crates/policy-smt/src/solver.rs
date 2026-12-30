@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use policy_ir::{Effect, PolicyIr, PolicySemantics};
+use policy_ir::PolicyIr;
 
 use crate::cegar::{solve_cegar_pushed, solve_cegar_scope0, CegarModel, CegarSchema};
 use crate::error::SmtError;
@@ -13,9 +13,10 @@ use crate::lower::CompiledPair;
 use crate::lower_ctx::SymBool;
 use crate::model_decode::{decode_concrete_request, verify_counterexample};
 use crate::reglan_oracle::{RegLanOracle, RegLanResult};
+use crate::shadow::{run_legacy_audit, run_shadow_analysis};
 use crate::types::{
-    AuditFinding, AuditFindingKind, Counterexample, DeltaClassification, DiffClassificationReport,
-    DiffVerdict, SubsumesVerdict,
+    AuditFinding, Counterexample, DeltaClassification, DiffClassificationReport, DiffVerdict,
+    ShadowReport, SubsumesVerdict,
 };
 use crate::witness::{minimize_witness, reconstruct_request};
 use crate::z3_proc::{resolve_z3_bin, SatStatus, Z3Process};
@@ -59,11 +60,24 @@ impl Z3Solver {
         let _ = self.main_z3.respawn();
     }
 
-    fn ensure_oracle(&mut self) -> Result<&mut RegLanOracle, SmtError> {
+    pub(crate) fn ensure_oracle(&mut self) -> Result<&mut RegLanOracle, SmtError> {
         if self.oracle.is_none() {
             self.oracle = Some(RegLanOracle::spawn(&self.z3_bin, self.timeout_ms)?);
         }
         Ok(self.oracle.as_mut().expect("initialized"))
+    }
+
+    pub(crate) fn reset_and_send(
+        &mut self,
+        script: &str,
+        deadline: Instant,
+    ) -> Result<(), SmtError> {
+        self.main_z3.reset(deadline)?;
+        self.main_z3.send(script)
+    }
+
+    pub(crate) fn send_scope0(&mut self, script: &str) -> Result<(), SmtError> {
+        self.main_z3.send(script)
     }
 
     /// Prove equivalence or return concrete, `eval_concrete`-verified escalation/regression witnesses.
@@ -470,10 +484,11 @@ impl Z3Solver {
         })
     }
 
-    /// Audit a single policy for unreachable rules, shadowed allows, and redundant denies.
+    /// Audit a single policy for unreachable rules, shadowed allows, and redundant denies
+    /// (v0.1 facade delegating to the unified incremental engine in `shadow.rs`).
     pub fn audit_policy(&mut self, policy: &PolicyIr) -> Result<Vec<AuditFinding>, SmtError> {
         let deadline = self.deadline();
-        let res = self.audit_policy_inner(policy, deadline);
+        let res = run_legacy_audit(self, policy, deadline);
         if matches!(
             res,
             Err(SmtError::Io(_)
@@ -486,190 +501,25 @@ impl Z3Solver {
         res
     }
 
-    fn audit_policy_inner(
-        &mut self,
-        policy: &PolicyIr,
-        deadline: Instant,
-    ) -> Result<Vec<AuditFinding>, SmtError> {
-        let compiled = CompiledPair::compile_single(policy)?;
-        let use_cegar = !compiled.string_atoms.is_empty();
-        self.main_z3.reset(deadline)?;
-        let mut init = compiled.emit_preamble(false);
-        for (i, (_, _, expr)) in compiled.stmt_exprs.iter().enumerate() {
-            let _ = writeln!(init, "(define-fun _stmt_{i} () Bool {})", expr.to_smt());
+    /// Detect unreachable, shadowed, and redundant rules (`POL101..POL106`) with minimal
+    /// `shadowed_by` cover attribution and equivalence-preserving pruning guarantees.
+    pub fn detect_shadowed_rules(&mut self, policy: &PolicyIr) -> Result<ShadowReport, SmtError> {
+        let deadline = self.deadline();
+        let res = run_shadow_analysis(self, policy, deadline);
+        if matches!(
+            res,
+            Err(SmtError::Io(_)
+                | SmtError::SolverProtocol(_)
+                | SmtError::SolverTimeout(_)
+                | SmtError::SolverUnknown(_))
+        ) {
+            self.reset_after_error();
         }
-        self.main_z3.send(&init)?;
-
-        let fetch_vars = build_cegar_fetch_vars(
-            compiled.emit_get_value_vars(false),
-            &compiled.bv_atoms,
-            &compiled.string_atoms,
-        );
-        let schema = CegarSchema {
-            ctx_vars: &compiled.ctx_vars,
-            bv_atoms: &compiled.bv_atoms,
-            string_atoms: &compiled.string_atoms,
-            domain_re: &compiled.domain_re,
-            fetch_vars: &fetch_vars,
-        };
-        if use_cegar {
-            let _ = self.ensure_oracle()?;
-        }
-        let mut cache: HashMap<Vec<(String, bool)>, RegLanResult> = HashMap::new();
-        let mut findings = Vec::new();
-
-        match policy.semantics {
-            PolicySemantics::ExplicitDenyOverrides => {
-                let allow_exprs: Vec<SymBool> = compiled
-                    .stmt_exprs
-                    .iter()
-                    .filter(|(_, eff, _)| *eff == Effect::Allow)
-                    .map(|(_, _, e)| e.clone())
-                    .collect();
-                let deny_exprs: Vec<SymBool> = compiled
-                    .stmt_exprs
-                    .iter()
-                    .filter(|(_, eff, _)| *eff == Effect::Deny)
-                    .map(|(_, _, e)| e.clone())
-                    .collect();
-                let all_allows_sym = SymBool::or(allow_exprs);
-                let all_denies_sym = SymBool::or(deny_exprs);
-                let allow_names: Vec<String> = compiled
-                    .stmt_exprs
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, (_, eff, _))| *eff == Effect::Allow)
-                    .map(|(i, _)| format!("_stmt_{i}"))
-                    .collect();
-                let deny_names: Vec<String> = compiled
-                    .stmt_exprs
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, (_, eff, _))| *eff == Effect::Deny)
-                    .map(|(i, _)| format!("_stmt_{i}"))
-                    .collect();
-                let all_allows = join_or(&allow_names);
-                let all_denies = join_or(&deny_names);
-
-                for (i, (id, effect, expr)) in compiled.stmt_exprs.iter().enumerate() {
-                    if id.starts_with("__") {
-                        continue;
-                    }
-                    if !self.is_query_sat(
-                        use_cegar,
-                        &schema,
-                        &format!("_stmt_{i}"),
-                        expr,
-                        &mut cache,
-                        deadline,
-                    )? {
-                        findings.push(AuditFinding {
-                            statement_id: id.clone(),
-                            effect: *effect,
-                            kind: AuditFindingKind::Unreachable,
-                            message: format!("statement `{id}` has unsatisfiable match conditions"),
-                        });
-                        continue;
-                    }
-                    match effect {
-                        Effect::Allow => {
-                            let q = SymBool::and(vec![
-                                expr.clone(),
-                                SymBool::negate(all_denies_sym.clone()),
-                            ]);
-                            if !self.is_query_sat(
-                                use_cegar,
-                                &schema,
-                                &format!("(and _stmt_{i} (not {all_denies}))"),
-                                &q,
-                                &mut cache,
-                                deadline,
-                            )? {
-                                findings.push(AuditFinding {
-                                    statement_id: id.clone(),
-                                    effect: *effect,
-                                    kind: AuditFindingKind::ShadowedAllow,
-                                    message: format!(
-                                        "Allow `{id}` is completely shadowed by explicit Deny rules"
-                                    ),
-                                });
-                            }
-                        }
-                        Effect::Deny => {
-                            let q = SymBool::and(vec![expr.clone(), all_allows_sym.clone()]);
-                            if !self.is_query_sat(
-                                use_cegar,
-                                &schema,
-                                &format!("(and _stmt_{i} {all_allows})"),
-                                &q,
-                                &mut cache,
-                                deadline,
-                            )? {
-                                findings.push(AuditFinding {
-                                    statement_id: id.clone(),
-                                    effect: *effect,
-                                    kind: AuditFindingKind::RedundantDeny,
-                                    message: format!(
-                                        "Deny `{id}` never intersects any Allow statement"
-                                    ),
-                                });
-                            }
-                        }
-                    }
-                }
-            }
-            PolicySemantics::FirstMatch { .. } => {
-                let mut prior_names = Vec::new();
-                let mut prior_syms = Vec::new();
-                for (i, (id, effect, expr)) in compiled.stmt_exprs.iter().enumerate() {
-                    if !self.is_query_sat(
-                        use_cegar,
-                        &schema,
-                        &format!("_stmt_{i}"),
-                        expr,
-                        &mut cache,
-                        deadline,
-                    )? {
-                        findings.push(AuditFinding {
-                            statement_id: id.clone(),
-                            effect: *effect,
-                            kind: AuditFindingKind::Unreachable,
-                            message: format!("rule `{id}` has unsatisfiable match conditions"),
-                        });
-                    } else if !prior_names.is_empty() {
-                        let prior_or = join_or(&prior_names);
-                        let q = SymBool::and(vec![
-                            expr.clone(),
-                            SymBool::negate(SymBool::or(prior_syms.clone())),
-                        ]);
-                        if !self.is_query_sat(
-                            use_cegar,
-                            &schema,
-                            &format!("(and _stmt_{i} (not {prior_or}))"),
-                            &q,
-                            &mut cache,
-                            deadline,
-                        )? {
-                            findings.push(AuditFinding {
-                                statement_id: id.clone(),
-                                effect: *effect,
-                                kind: AuditFindingKind::ShadowedRule,
-                                message: format!(
-                                    "rule `{id}` is completely shadowed by earlier rules"
-                                ),
-                            });
-                        }
-                    }
-                    prior_names.push(format!("_stmt_{i}"));
-                    prior_syms.push(expr.clone());
-                }
-            }
-        }
-        Ok(findings)
+        res
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn is_query_sat(
+    pub(crate) fn is_query_sat(
         &mut self,
         use_cegar: bool,
         schema: &CegarSchema<'_>,
@@ -896,7 +746,7 @@ fn decode_cegar_branch(
     }
 }
 
-fn build_cegar_fetch_vars(
+pub(crate) fn build_cegar_fetch_vars(
     mut base: Vec<String>,
     bv_atoms: &[crate::lower_ctx::BvAtomEntry],
     string_atoms: &[crate::lower_ctx::StringAtomEntry],
@@ -908,14 +758,6 @@ fn build_cegar_fetch_vars(
         base.push(sa.var_name.clone());
     }
     base
-}
-
-fn join_or(names: &[String]) -> String {
-    match names.len() {
-        0 => "false".to_string(),
-        1 => names[0].clone(),
-        _ => format!("(or {})", names.join(" ")),
-    }
 }
 
 thread_local! {
@@ -956,4 +798,8 @@ pub fn check_subsumes(
 
 pub fn audit_policy(policy: &PolicyIr) -> Result<Vec<AuditFinding>, SmtError> {
     with_thread_solver(|s| s.audit_policy(policy))
+}
+
+pub fn detect_shadowed_rules(policy: &PolicyIr) -> Result<ShadowReport, SmtError> {
+    with_thread_solver(|s| s.detect_shadowed_rules(policy))
 }

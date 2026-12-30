@@ -90,3 +90,65 @@ pub struct AuditFinding {
     pub kind: AuditFindingKind,
     pub message: String,
 }
+
+/// Classification of a dead, shadowed, or redundant statement in a single policy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShadowKind {
+    /// `POL101`: Match condition is unsatisfiable.
+    Unreachable,
+    /// `POL102`: Allow statement is completely covered by explicit Deny statements.
+    ShadowedByExplicitDeny,
+    /// `POL103`: First-match rule is completely covered by earlier rules.
+    ShadowedByEarlierRule,
+    /// `POL104`: Statement is completely subsumed by earlier live statements of the same effect.
+    RedundantSubsumedRule,
+    /// `POL105`: Explicit Deny statement never intersects any reachable Allow statement.
+    RedundantDenyNoAllow,
+    /// `POL106`: First-match rule always agrees with the fallback tail/default action.
+    RedundantWithDefault,
+}
+
+impl ShadowKind {
+    pub fn sarif_rule_id(self) -> &'static str {
+        match self {
+            ShadowKind::Unreachable => "POL101",
+            ShadowKind::ShadowedByExplicitDeny => "POL102",
+            ShadowKind::ShadowedByEarlierRule => "POL103",
+            ShadowKind::RedundantSubsumedRule => "POL104",
+            ShadowKind::RedundantDenyNoAllow => "POL105",
+            ShadowKind::RedundantWithDefault => "POL106",
+        }
+    }
+
+    pub fn to_legacy_audit_kind(self) -> Option<AuditFindingKind> {
+        match self {
+            ShadowKind::Unreachable => Some(AuditFindingKind::Unreachable),
+            ShadowKind::ShadowedByExplicitDeny => Some(AuditFindingKind::ShadowedAllow),
+            ShadowKind::ShadowedByEarlierRule => Some(AuditFindingKind::ShadowedRule),
+            ShadowKind::RedundantDenyNoAllow => Some(AuditFindingKind::RedundantDeny),
+            ShadowKind::RedundantSubsumedRule | ShadowKind::RedundantWithDefault => None,
+        }
+    }
+}
+
+/// Per-statement diagnostic produced by the incremental dead-rule detector.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShadowedRuleDiagnostic {
+    pub statement_index: usize,
+    pub statement_id: String,
+    pub effect: Effect,
+    pub kind: ShadowKind,
+    pub sarif_rule_id: String,
+    pub shadowed_by: Vec<String>,
+    pub attribution_truncated: bool,
+    pub message: String,
+}
+
+/// Structured dead/shadowed/redundant rule analysis report for a single policy.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShadowReport {
+    pub total_statements: usize,
+    pub dead_count: usize,
+    pub diagnostics: Vec<ShadowedRuleDiagnostic>,
+}
